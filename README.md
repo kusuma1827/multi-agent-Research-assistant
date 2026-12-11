@@ -136,6 +136,6 @@ multi-agent-research-assistant/
 
 ## Author
 
-**Lavanya CK**
+**Kusuma Rani P**
 
-GitHub: https://github.com/lavanyack311
+GitHub: https://github.com/kusuma1827
