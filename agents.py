@@ -11,6 +11,25 @@ parser=StrOutputParser()
 
 
 def get_llm():
+    """Return a configured chat model for the selected LLM provider."""
+    provider = os.getenv("LLM_PROVIDER", "mistral").strip().lower()
+
+    if provider == "groq":
+        from langchain_groq import ChatGroq
+
+        api_key = os.getenv("GROQ_API_KEY")
+        if not api_key:
+            raise ValueError("GROQ_API_KEY is not set.")
+        return ChatGroq(model="llama-3.3-70b-versatile", api_key=api_key)
+
+    if provider == "gemini":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY is not set.")
+        return ChatGoogleGenerativeAI(model="gemini-2.5-flash", google_api_key=api_key)
+
     api_key = os.getenv("MISTRAL_API_KEY")
     if not api_key:
         raise ValueError("MISTRAL_API_KEY is not set.")

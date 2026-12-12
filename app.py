@@ -5,7 +5,14 @@ from dotenv import load_dotenv
 load_dotenv()
 
 try:
-    for key in ("MISTRAL_API_KEY", "TAVILY_API_KEY"):
+    for key in (
+        "MISTRAL_API_KEY",
+        "TAVILY_API_KEY",
+        "GROQ_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "LLM_PROVIDER",
+    ):
         if not os.getenv(key) and key in st.secrets:
             os.environ[key] = str(st.secrets[key])
 except Exception:
@@ -20,27 +27,38 @@ st.caption("Created by Kusumarani P | [GitHub](https://github.com/kusuma1827)")
 st.write("Searches, scrapes, writes, and critiques a research report.")
 
 with st.sidebar:
-    st.header("API Keys")
-    mistral_configured = bool(os.getenv("MISTRAL_API_KEY"))
+    st.header("API Configuration")
+    provider_map = {
+        "Mistral AI": ("mistral", "MISTRAL_API_KEY"),
+        "Groq (Free Tier)": ("groq", "GROQ_API_KEY"),
+        "Google Gemini (Free Tier)": ("gemini", "GEMINI_API_KEY"),
+    }
+    selected_label = st.selectbox("LLM Provider", list(provider_map.keys()))
+    provider_code, llm_env_var = provider_map[selected_label]
+    os.environ["LLM_PROVIDER"] = provider_code
+
+    llm_configured = bool(os.getenv(llm_env_var))
     tavily_configured = bool(os.getenv("TAVILY_API_KEY"))
 
-    if mistral_configured and tavily_configured:
+    if tavily_configured and llm_configured:
         st.success("API keys loaded from environment/secrets.")
+    elif tavily_configured:
+        st.info("Tavily key loaded. Enter an LLM key or run in live search fallback mode.")
     else:
         st.info("Enter your API keys below (or configure them in Streamlit Secrets).")
 
-    mistral_input = st.text_input(
-        "Mistral API Key",
+    llm_input = st.text_input(
+        f"{selected_label} Key",
         type="password",
-        placeholder="Configured" if mistral_configured else "Enter MISTRAL_API_KEY",
+        placeholder="Configured" if llm_configured else f"Enter {llm_env_var}",
     )
     tavily_input = st.text_input(
         "Tavily API Key",
         type="password",
         placeholder="Configured" if tavily_configured else "Enter TAVILY_API_KEY",
     )
-    if mistral_input.strip():
-        os.environ["MISTRAL_API_KEY"] = mistral_input.strip()
+    if llm_input.strip():
+        os.environ[llm_env_var] = llm_input.strip()
     if tavily_input.strip():
         os.environ["TAVILY_API_KEY"] = tavily_input.strip()
 
@@ -49,12 +67,15 @@ topic = st.text_input("Enter a research topic")
 if st.button("Generate Report"):
     if not topic.strip():
         st.warning("Please enter a topic.")
-    elif not os.getenv("MISTRAL_API_KEY") or not os.getenv("TAVILY_API_KEY"):
-        st.error("Please configure both MISTRAL_API_KEY and TAVILY_API_KEY in the sidebar or Streamlit Secrets.")
+    elif not os.getenv("TAVILY_API_KEY"):
+        st.error("Please configure TAVILY_API_KEY in the sidebar or Streamlit Secrets.")
     else:
         try:
             with st.spinner("Running research pipeline..."):
                 result = run_research_pipeline(topic)
+
+            if result.get("llm_warning"):
+                st.info(result["llm_warning"])
 
             st.subheader("Search Results")
             st.write(result["search_results"])
