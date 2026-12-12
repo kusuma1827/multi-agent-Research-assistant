@@ -4,9 +4,7 @@ A multi-agent AI research system built with LangChain, Mistral AI, Tavily Search
 
 ## Live Demo
 
-🚀 Live App: https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
-
-👤 GitHub Profile: https://github.com/kusuma1827
+🚀 https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
 
 ## Features
 
@@ -138,6 +136,6 @@ multi-agent-research-assistant/
 
 ## Author
 
-**Kusumarani P**
+Created by **Kusumarani P**
 
 GitHub: https://github.com/kusuma1827

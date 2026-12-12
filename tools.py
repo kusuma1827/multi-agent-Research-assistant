@@ -8,11 +8,14 @@ from rich import print
 
 load_dotenv()
 
-tavily = TavilyClient(api_key=os.getenv("TAVILY_API_KEY"))
 
 @tool
 def web_search(query:str)->str:
     """Searches the most recent and reliable information about a topic and returns the urls, title and snippets"""
+    api_key = os.getenv("TAVILY_API_KEY")
+    if not api_key:
+        raise ValueError("TAVILY_API_KEY is not set.")
+    tavily = TavilyClient(api_key=api_key)
     results=tavily.search(
         query=query,
         max_results=5

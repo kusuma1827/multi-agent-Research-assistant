@@ -1,3 +1,4 @@
+import os
 from dotenv import load_dotenv
 from langchain_mistralai import ChatMistralAI
 from langchain_core.prompts import ChatPromptTemplate
@@ -6,21 +7,30 @@ from langchain.agents import create_agent
 from tools import web_scrape,web_search
 
 load_dotenv()
-llm= ChatMistralAI(model="mistral-small-2506")
 parser=StrOutputParser()
+
+
+def get_llm():
+    api_key = os.getenv("MISTRAL_API_KEY")
+    if not api_key:
+        raise ValueError("MISTRAL_API_KEY is not set.")
+    return ChatMistralAI(model="mistral-small-2506", api_key=api_key)
+
+
+llm= ChatMistralAI(model="mistral-small-2506")
 
 # create agents
 
 
 def build_web_search():
     return create_agent(
-        model = llm,
+        model = get_llm(),
         tools= [web_search]
     )
 
 def build_web_scrape():
     return create_agent(
-        model=llm,
+        model=get_llm(),
         tools=[web_scrape]
     )
 
@@ -41,6 +51,14 @@ writer_prompt=ChatPromptTemplate.from_messages([
     Be proffesional and clean
 """)
 ])
+
+def get_writer_chain():
+    return writer_prompt | get_llm() | parser
+
+
+def get_critic_chain():
+    return critic_prompt | get_llm() | parser
+
 
 writer_chain= writer_prompt | llm | parser
 
