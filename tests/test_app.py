@@ -190,17 +190,85 @@ def test_web_scrape_uses_wikipedia_summary_when_html_blocked():
     assert "Transmission Control Protocol" in text
 
 
+def test_summarize_llm_error_removes_raw_json_and_explains_402():
+    summary = run_pipeline._summarize_llm_error(
+        RuntimeError(
+            'Error response 402 while fetching https://api.mistral.ai/v1/chat/completions: '
+            '{"object":"error","message":"You need a subscription to access this API.",'
+            '"type":"billing_no_api_budget_configured","code":"2314"}'
+        ),
+        provider="mistral",
+    )
+    assert "Mistral AI API requires an active billing plan or credits (HTTP 402)." == summary
+    assert "billing_no_api_budget_configured" not in summary
+
+
+def test_clean_excerpt_sentences_avoids_midword_cutoff():
+    text = "TCP ensures reliable delivery across IP networks. It uses three-way handshakes for connection setup and sequence numbers."
+    trimmed = run_pipeline._clean_excerpt_sentences(text, max_chars=70)
+    assert trimmed == "TCP ensures reliable delivery across IP networks."
+
+
+def test_pick_mistral_model_selects_active_chat_model():
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.json.return_value = {
+        "data": [
+            {"id": "mistral-embed"},
+            {"id": "mistral-small-2506"},
+            {"id": "mistral-small-latest"},
+        ]
+    }
+    with patch("agents.httpx.get", return_value=mock_resp):
+        assert agents._pick_mistral_model("valid-key") == "mistral-small-latest"
+
+
+def test_pipeline_fails_over_from_mistral_402_to_configured_groq():
+    calls = []
+
+    def fake_llm_pipeline(topic, provider=None, llm_api_key=None, tavily_api_key=None):
+        calls.append((provider, llm_api_key))
+        if provider == "mistral":
+            raise RuntimeError("Error response 402 billing_no_api_budget_configured")
+        return {
+            "search_results": "Groq search results",
+            "scraped_content": "Groq scraped content",
+            "report": "AI synthesized report via Groq",
+            "feedback": "Score: 9/10",
+        }
+
+    with patch("run_pipeline._run_llm_pipeline", side_effect=fake_llm_pipeline):
+        result = run_pipeline.run_research_pipeline(
+            "computer network",
+            provider="mistral",
+            llm_api_key="mistral-key",
+            tavily_api_key="tavily-key",
+            fallback_llm_keys={"mistral": "mistral-key", "groq": "gsk_valid"},
+        )
+
+    assert calls == [("mistral", "mistral-key"), ("groq", "gsk_valid")]
+    assert result["report"] == "AI synthesized report via Groq"
+    assert "Automatically switched to Groq" in result["llm_warning"]
+
+
 def test_app_ui_does_not_leak_keys_and_renders_warnings_and_report(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-env-key")
     monkeypatch.setenv("MISTRAL_API_KEY", "mistral-env-key")
 
     captured = {}
 
-    def fake_pipeline(topic, provider=None, llm_api_key=None, tavily_api_key=None):
+    def fake_pipeline(
+        topic,
+        provider=None,
+        llm_api_key=None,
+        tavily_api_key=None,
+        fallback_llm_keys=None,
+    ):
         captured["topic"] = topic
         captured["provider"] = provider
         captured["llm_api_key"] = llm_api_key
         captured["tavily_api_key"] = tavily_api_key
+        captured["fallback_llm_keys"] = fallback_llm_keys
         return {
             "search_results": "Search snippet",
             "scraped_content": "Scraped body",
@@ -233,12 +301,11 @@ def test_app_ui_does_not_leak_keys_and_renders_warnings_and_report(monkeypatch):
         at.button(key="generate_report_btn").click().run()
 
     assert not at.exception
-    assert captured == {
-        "topic": "TCP IN COMPUTER NETWORK",
-        "provider": "mistral",
-        "llm_api_key": "mistral-override",
-        "tavily_api_key": "tvly-override",
-    }
+    assert captured["topic"] == "TCP IN COMPUTER NETWORK"
+    assert captured["provider"] == "mistral"
+    assert captured["llm_api_key"] == "mistral-override"
+    assert captured["tavily_api_key"] == "tvly-override"
+    assert captured["fallback_llm_keys"]["mistral"] == "mistral-override"
     assert os.environ["TAVILY_API_KEY"] == "tvly-env-key"
     assert os.environ["MISTRAL_API_KEY"] == "mistral-env-key"
     assert any("Fallback search used." in w.value for w in at.warning)

@@ -29,6 +29,12 @@ _GEMINI_PREFERRED = (
     "gemini-2.5-flash",
     "gemini-2.0-flash",
 )
+_MISTRAL_PREFERRED = (
+    "mistral-small-latest",
+    "mistral-small-2506",
+    "open-mistral-nemo",
+    "mistral-medium-latest",
+)
 _PROVIDER_META = {
     "mistral": ("Mistral AI", "MISTRAL_API_KEY"),
     "groq": ("Groq", "GROQ_API_KEY"),
@@ -122,6 +128,36 @@ def _pick_gemini_model(api_key: str) -> str:
     return "gemini-2.5-flash"
 
 
+def _pick_mistral_model(api_key: str) -> str:
+    """Select an available Mistral chat model for the provided API key."""
+    override = os.getenv("MISTRAL_MODEL", "").strip()
+    if override:
+        return override
+    try:
+        resp = httpx.get(
+            "https://api.mistral.ai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+        available = [
+            m["id"]
+            for m in resp.json().get("data", [])
+            if isinstance(m, dict)
+            and m.get("id")
+            and "embed" not in m["id"].lower()
+            and "ocr" not in m["id"].lower()
+        ]
+        for candidate in _MISTRAL_PREFERRED:
+            if candidate in available:
+                return candidate
+        if available:
+            return available[0]
+    except Exception:
+        pass
+    return "mistral-small-latest"
+
+
 def validate_llm_key(provider: str, api_key: str | None) -> tuple[bool, str]:
     """Verify the selected LLM provider API key with a read-only models request."""
     resolved_provider = _resolve_provider(provider)
@@ -195,8 +231,7 @@ def get_llm(provider: str | None = None, api_key: str | None = None):
 
     if not resolved_key:
         raise ValueError("MISTRAL_API_KEY is not set.")
-    mistral_model = os.getenv("MISTRAL_MODEL", "").strip() or "mistral-small-2506"
-    return ChatMistralAI(model=mistral_model, api_key=resolved_key)
+    return ChatMistralAI(model=_pick_mistral_model(resolved_key), api_key=resolved_key)
 
 
 def build_web_search(

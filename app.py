@@ -96,6 +96,16 @@ with st.sidebar:
     effective_llm_key = typed_llm_key or env_llm_key
     effective_tavily_key = typed_tavily_key or env_tavily_key
 
+    fallback_llm_keys = {
+        "mistral": tools.clean_api_key(st.session_state.get("llm_key_mistral"))
+        or _read_configured_value("MISTRAL_API_KEY"),
+        "groq": tools.clean_api_key(st.session_state.get("llm_key_groq"))
+        or _read_configured_value("GROQ_API_KEY"),
+        "gemini": tools.clean_api_key(st.session_state.get("llm_key_gemini"))
+        or _read_configured_value("GEMINI_API_KEY")
+        or _read_configured_value("GOOGLE_API_KEY"),
+    }
+
     with status_slot:
         if effective_tavily_key and effective_llm_key:
             if typed_llm_key or typed_tavily_key:
@@ -113,6 +123,11 @@ with st.sidebar:
                 "Enter your API keys below (or configure them in Streamlit Secrets). "
                 "Fallback public web search is available without a Tavily key."
             )
+
+    if provider_code == "mistral":
+        st.caption(
+            "Mistral API requires an active paid billing budget; Groq and Google Gemini offer free API keys."
+        )
 
     if st.button(
         "Test API keys",
@@ -149,13 +164,14 @@ if st.button(
                     provider=provider_code,
                     llm_api_key=effective_llm_key,
                     tavily_api_key=effective_tavily_key,
+                    fallback_llm_keys=fallback_llm_keys,
                 )
 
             if result.get("search_warning"):
                 st.warning(result["search_warning"], title="Search fallback active")
 
             if result.get("llm_warning"):
-                st.info(result["llm_warning"], title="LLM fallback active")
+                st.info(result["llm_warning"], icon=":material/info:")
 
             st.subheader("Search Results")
             st.write(result["search_results"])
