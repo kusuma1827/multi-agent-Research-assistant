@@ -1,26 +1,54 @@
+from collections.abc import Mapping
 import os
-import streamlit as st
+
 from dotenv import load_dotenv
+import streamlit as st
+
+import agents
+import run_pipeline
+import tools
 
 load_dotenv()
 
-try:
-    for key in (
-        "MISTRAL_API_KEY",
-        "TAVILY_API_KEY",
-        "GROQ_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "LLM_PROVIDER",
-    ):
-        if not os.getenv(key) and key in st.secrets:
-            os.environ[key] = str(st.secrets[key])
-except Exception:
-    pass
-
-from run_pipeline import run_research_pipeline
-
 st.set_page_config(page_title="AI Research Agent", layout="wide")
+
+
+def _read_configured_value(key: str) -> str:
+    """Read and normalize a secret/env value without mutating global os.environ."""
+    env_val = tools.clean_api_key(os.getenv(key))
+    if env_val:
+        return env_val
+    try:
+        if key in st.secrets:
+            val = tools.clean_api_key(str(st.secrets[key]))
+            if val:
+                return val
+        for section in st.secrets.values():
+            if isinstance(section, Mapping) and key in section:
+                val = tools.clean_api_key(str(section[key]))
+                if val:
+                    return val
+    except Exception:
+        pass
+    return ""
+
+
+def _resolve_initial_provider(provider_map: dict[str, tuple[str, str]]) -> int:
+    """Choose the default LLM provider index from configured secrets/environment."""
+    env_provider = _read_configured_value("LLM_PROVIDER").lower()
+    if not env_provider:
+        if _read_configured_value("GROQ_API_KEY"):
+            env_provider = "groq"
+        elif _read_configured_value("GEMINI_API_KEY") or _read_configured_value("GOOGLE_API_KEY"):
+            env_provider = "gemini"
+        else:
+            env_provider = "mistral"
+    provider_labels = list(provider_map.keys())
+    return next(
+        (i for i, label in enumerate(provider_labels) if provider_map[label][0] == env_provider),
+        0,
+    )
+
 
 st.title("AI Research Agent")
 st.caption("Created by Kusumarani P | [GitHub](https://github.com/kusuma1827)")
@@ -34,61 +62,100 @@ with st.sidebar:
         "Google Gemini (Free Tier)": ("gemini", "GEMINI_API_KEY"),
     }
     provider_labels = list(provider_map.keys())
-    env_provider = os.getenv("LLM_PROVIDER", "").strip().lower()
-    if not env_provider:
-        if os.getenv("GROQ_API_KEY"):
-            env_provider = "groq"
-        elif os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
-            env_provider = "gemini"
-        else:
-            env_provider = "mistral"
-    default_index = next(
-        (i for i, label in enumerate(provider_labels) if provider_map[label][0] == env_provider),
-        0,
+    default_index = _resolve_initial_provider(provider_map)
+    selected_label = st.selectbox(
+        "LLM Provider",
+        provider_labels,
+        index=default_index,
+        key="llm_provider_label",
     )
-    selected_label = st.selectbox("LLM Provider", provider_labels, index=default_index)
     provider_code, llm_env_var = provider_map[selected_label]
-    os.environ["LLM_PROVIDER"] = provider_code
 
-    llm_configured = bool(os.getenv(llm_env_var))
-    tavily_configured = bool(os.getenv("TAVILY_API_KEY"))
+    env_llm_key = _read_configured_value(llm_env_var)
+    if provider_code == "gemini" and not env_llm_key:
+        env_llm_key = _read_configured_value("GOOGLE_API_KEY")
+    env_tavily_key = _read_configured_value("TAVILY_API_KEY")
 
-    if tavily_configured and llm_configured:
-        st.success("API keys loaded from environment/secrets.")
-    elif tavily_configured:
-        st.info("Tavily key loaded. Enter an LLM key or run in live search fallback mode.")
-    else:
-        st.info("Enter your API keys below (or configure them in Streamlit Secrets).")
+    status_slot = st.container()
 
     llm_input = st.text_input(
         f"{selected_label} Key",
         type="password",
-        placeholder="Configured" if llm_configured else f"Enter {llm_env_var}",
+        key=f"llm_key_{provider_code}",
+        placeholder="Configured (enter to override)" if env_llm_key else f"Enter {llm_env_var}",
     )
     tavily_input = st.text_input(
         "Tavily API Key",
         type="password",
-        placeholder="Configured" if tavily_configured else "Enter TAVILY_API_KEY",
+        key="tavily_api_key_input",
+        placeholder="Configured (enter to override)" if env_tavily_key else "Enter TAVILY_API_KEY",
     )
-    if llm_input.strip():
-        os.environ[llm_env_var] = llm_input.strip()
-    if tavily_input.strip():
-        os.environ["TAVILY_API_KEY"] = tavily_input.strip()
 
-topic = st.text_input("Enter a research topic")
+    typed_llm_key = tools.clean_api_key(llm_input)
+    typed_tavily_key = tools.clean_api_key(tavily_input)
+    effective_llm_key = typed_llm_key or env_llm_key
+    effective_tavily_key = typed_tavily_key or env_tavily_key
 
-if st.button("Generate Report"):
+    with status_slot:
+        if effective_tavily_key and effective_llm_key:
+            if typed_llm_key or typed_tavily_key:
+                st.success("API keys ready.")
+            else:
+                st.success("API keys loaded from environment/secrets.")
+        elif effective_tavily_key:
+            st.info("Tavily key loaded. Enter an LLM key or run in live search fallback mode.")
+        elif effective_llm_key:
+            st.info(
+                f"{selected_label} key loaded. Enter a Tavily key or run with fallback public web search."
+            )
+        else:
+            st.info(
+                "Enter your API keys below (or configure them in Streamlit Secrets). "
+                "Fallback public web search is available without a Tavily key."
+            )
+
+    if st.button(
+        "Test API keys",
+        icon=":material/verified_user:",
+        key="test_api_keys_btn",
+        width="stretch",
+    ):
+        tavily_ok, tavily_msg = tools.validate_tavily_key(effective_tavily_key)
+        llm_ok, llm_msg = agents.validate_llm_key(provider_code, effective_llm_key)
+        if tavily_ok:
+            st.success(tavily_msg)
+        else:
+            st.error(tavily_msg)
+        if llm_ok:
+            st.success(llm_msg)
+        else:
+            st.error(llm_msg)
+
+topic = st.text_input("Enter a research topic", key="research_topic")
+
+if st.button(
+    "Generate Report",
+    type="primary",
+    icon=":material/search:",
+    key="generate_report_btn",
+):
     if not topic.strip():
         st.warning("Please enter a topic.")
-    elif not os.getenv("TAVILY_API_KEY"):
-        st.error("Please configure TAVILY_API_KEY in the sidebar or Streamlit Secrets.")
     else:
         try:
             with st.spinner("Running research pipeline..."):
-                result = run_research_pipeline(topic)
+                result = run_pipeline.run_research_pipeline(
+                    topic.strip(),
+                    provider=provider_code,
+                    llm_api_key=effective_llm_key,
+                    tavily_api_key=effective_tavily_key,
+                )
+
+            if result.get("search_warning"):
+                st.warning(result["search_warning"], title="Search fallback active")
 
             if result.get("llm_warning"):
-                st.info(result["llm_warning"])
+                st.info(result["llm_warning"], title="LLM fallback active")
 
             st.subheader("Search Results")
             st.write(result["search_results"])
@@ -103,6 +170,3 @@ if st.button("Generate Report"):
             st.write(result["feedback"])
         except Exception as exc:
             st.error(f"Pipeline error: {exc}")
-
-
-        

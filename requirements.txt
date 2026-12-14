@@ -87,4 +87,4 @@ isort>=5.13.0
 langchain_mistralai
 langchain-groq
 langchain-google-genai
-streamlit
+streamlit>=1.57.0
