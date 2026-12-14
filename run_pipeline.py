@@ -12,6 +12,8 @@ def _is_llm_unavailable_error(exc: Exception) -> bool:
         "subscription to access this api",
         "is not set",
         "401",
+        "404",
+        "model_not_found",
         "429",
         "unauthorized",
         "authenticationerror",

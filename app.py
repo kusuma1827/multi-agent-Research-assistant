@@ -33,7 +33,20 @@ with st.sidebar:
         "Groq (Free Tier)": ("groq", "GROQ_API_KEY"),
         "Google Gemini (Free Tier)": ("gemini", "GEMINI_API_KEY"),
     }
-    selected_label = st.selectbox("LLM Provider", list(provider_map.keys()))
+    provider_labels = list(provider_map.keys())
+    env_provider = os.getenv("LLM_PROVIDER", "").strip().lower()
+    if not env_provider:
+        if os.getenv("GROQ_API_KEY"):
+            env_provider = "groq"
+        elif os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
+            env_provider = "gemini"
+        else:
+            env_provider = "mistral"
+    default_index = next(
+        (i for i, label in enumerate(provider_labels) if provider_map[label][0] == env_provider),
+        0,
+    )
+    selected_label = st.selectbox("LLM Provider", provider_labels, index=default_index)
     provider_code, llm_env_var = provider_map[selected_label]
     os.environ["LLM_PROVIDER"] = provider_code
 
