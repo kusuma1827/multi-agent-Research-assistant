@@ -234,16 +234,29 @@ def get_llm(provider: str | None = None, api_key: str | None = None):
     return ChatMistralAI(model=_pick_mistral_model(resolved_key), api_key=resolved_key)
 
 
+_DEPTH_INSTRUCTIONS = {
+    "Executive Brief": "Keep it concise and decision-oriented with crisp bullet points under each section.",
+    "Standard": "Write a balanced, structured research report with clear explanations and citations.",
+    "Deep Dive": "Provide thorough technical depth, comparisons, trade-offs, and detailed supporting evidence.",
+}
+
+
 def build_web_search(
     provider: str | None = None,
     llm_api_key: str | None = None,
     tavily_api_key: str | None = None,
     warnings_out: list[str] | None = None,
+    results_out: list[dict] | None = None,
+    backend_out: list[str] | None = None,
+    max_results: int = 5,
 ):
     """Build the web search agent bound to explicit session credentials."""
     search_tool = create_web_search_tool(
         api_key=tavily_api_key,
         warnings_out=warnings_out,
+        results_out=results_out,
+        backend_out=backend_out,
+        max_results=max_results,
     )
     return create_agent(
         model=get_llm(provider=provider, api_key=llm_api_key),
@@ -263,48 +276,60 @@ def build_web_scrape(
 
 
 writer_prompt = ChatPromptTemplate.from_messages([
-    ("system", "You are a research expert. Write a clear, accurate research report."),
+    ("system", "You are a research expert. Write a clear, accurate, well-structured research report in Markdown."),
     ("human", """
-    Write a research report in the below format.
-    topic:{topic}
-    Research Gathered:{report}
+    Write a research report in the structure below.
+    Topic: {topic}
+    Target Style: {depth_guidance}
+    Research Gathered:
+    {report}
 
-    -Introduction
-    -Key findings(3 minimum detailed points)
-    -Takeaways
-    -Conclusion
+    Sections to include:
+    ## Introduction
+    ## Key Findings
+    (at least 3 detailed points grounded in the gathered sources)
+    ## Takeaways
+    ## Conclusion
+    ## Sources
+    (list key referenced URLs)
 
-    Be professional and clean
+    Be professional, factual, and clean.
 """),
 ])
 
 critic_prompt = ChatPromptTemplate.from_messages([
-    ("system", "You are a critic expert, write a review on a research report."),
+    ("system", "You are an expert research critic. Write a constructive, honest review."),
     ("human", """
-Write a review on the research report in the below mentioned format:
+Write a review on the research report in the format below:
 
-report: {report}
+Report:
+{report}
 
-Score:X/10:
-
+Score: X/10
 
 Areas of Strength:
-.------
-.-------
+- ...
+- ...
 
-Areas to improve:
-.--------
-.--------
+Areas to Improve:
+- ...
+- ...
 
-Final Verdict...
+Final Verdict: ...
 
-Be honest and specific """),
+Be honest and specific."""),
 ])
 
 
-def get_writer_chain(provider: str | None = None, api_key: str | None = None):
-    """Return the writer chain for the selected LLM provider."""
-    return writer_prompt | get_llm(provider=provider, api_key=api_key) | parser
+def get_writer_chain(
+    provider: str | None = None,
+    api_key: str | None = None,
+    depth: str = "Standard",
+):
+    """Return the writer chain for the selected LLM provider and report depth."""
+    guidance = _DEPTH_INSTRUCTIONS.get(depth, _DEPTH_INSTRUCTIONS["Standard"])
+    prompt = writer_prompt.partial(depth_guidance=guidance)
+    return prompt | get_llm(provider=provider, api_key=api_key) | parser
 
 
 def get_critic_chain(provider: str | None = None, api_key: str | None = None):

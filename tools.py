@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import os
 from html import unescape
 import re
@@ -176,12 +177,12 @@ def search_tavily_raw(
     return _search_tavily_client(query=query, max_results=max_results, api_key=resolved_key)
 
 
-def search_web_with_fallback(
+def search_web_with_details(
     query: str,
     max_results: int = 5,
     api_key: str | None = None,
-) -> tuple[list[dict], str | None]:
-    """Search with configured Tavily key first, then fall back to public/keyless search."""
+) -> tuple[list[dict], str | None, str]:
+    """Search with Tavily first, then public fallbacks, returning (results, warning, backend)."""
     resolved_key = clean_api_key(
         api_key if api_key is not None else os.getenv("TAVILY_API_KEY")
     )
@@ -191,7 +192,7 @@ def search_web_with_fallback(
         try:
             results = _search_tavily_client(query, max_results, resolved_key)
             if results:
-                return results, None
+                return results, None, "Tavily Search"
             warning = (
                 "Tavily search returned no results for the configured key; "
                 "using fallback public web search."
@@ -216,12 +217,26 @@ def search_web_with_fallback(
         try:
             results = fn()
             if results:
-                return results, warning
+                return results, warning, name
         except Exception as fb_exc:
             fallback_errors.append(f"{name}: {fb_exc}")
 
     detail = "; ".join(fallback_errors) or "no search backends succeeded"
     raise RuntimeError(f"{warning} Fallback search also failed ({detail}).")
+
+
+def search_web_with_fallback(
+    query: str,
+    max_results: int = 5,
+    api_key: str | None = None,
+) -> tuple[list[dict], str | None]:
+    """Search with configured Tavily key first, then fall back to public/keyless search."""
+    results, warning, _ = search_web_with_details(
+        query=query,
+        max_results=max_results,
+        api_key=api_key,
+    )
+    return results, warning
 
 
 def validate_tavily_key(api_key: str | None) -> tuple[bool, str]:
@@ -271,19 +286,30 @@ def format_search_results(results: list[dict]) -> str:
 def create_web_search_tool(
     api_key: str | None = None,
     warnings_out: list[str] | None = None,
+    results_out: list[dict] | None = None,
+    backend_out: list[str] | None = None,
+    max_results: int = 5,
 ):
-    """Create a per-run web_search tool bound to an explicit key and warning list."""
+    """Create a per-run web_search tool bound to an explicit key, warnings, and metadata."""
 
     @tool("web_search")
     def _bound_web_search(query: str) -> str:
         """Searches the most recent and reliable information about a topic and returns the urls, title and snippets"""
-        results, warning = search_web_with_fallback(
+        results, warning, backend = search_web_with_details(
             query=query,
-            max_results=5,
+            max_results=max_results,
             api_key=api_key,
         )
         if warning and warnings_out is not None and warning not in warnings_out:
             warnings_out.append(warning)
+        if results_out is not None:
+            existing_urls = {str(item.get("url", "")) for item in results_out}
+            for item in results:
+                if str(item.get("url", "")) not in existing_urls:
+                    results_out.append(item)
+                    existing_urls.add(str(item.get("url", "")))
+        if backend_out is not None and backend not in backend_out:
+            backend_out.append(backend)
         return format_search_results(results)
 
     return _bound_web_search
@@ -322,7 +348,7 @@ def web_scrape(url: str) -> str:
         response = requests.get(url, timeout=8, headers=_REQUEST_HEADERS)
         response.raise_for_status()
         soup = BeautifulSoup(response.text, "html.parser")
-        for tag in soup(["nav", "header", "footer", "script", "style", "noscript"]):
+        for tag in soup(["nav", "header", "footer", "script", "style", "noscript", "aside", "form", "svg"]):
             tag.decompose()
         text = soup.get_text(separator=" ", strip=True)[:3000]
         if text:
@@ -339,4 +365,15 @@ def web_scrape(url: str) -> str:
         except Exception:
             pass
         return f"Error scraping {url}: {err}"
+
+
+def scrape_urls_concurrent(urls: list[str], max_workers: int = 4) -> dict[str, str]:
+    """Scrape a list of URLs concurrently while preserving order and error resilience."""
+    clean_urls = [u for u in urls if u]
+    if not clean_urls:
+        return {}
+    worker_count = max(1, min(max_workers, len(clean_urls)))
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        results = list(pool.map(web_scrape.invoke, clean_urls))
+    return dict(zip(clean_urls, results))
 

@@ -1,0 +1,294 @@
+from collections.abc import Mapping
+from datetime import datetime
+import os
+
+import pandas as pd
+import streamlit as st
+
+import agents
+import auth
+import tools
+
+PROVIDER_MAP: dict[str, tuple[str, str]] = {
+    "Mistral AI": ("mistral", "MISTRAL_API_KEY"),
+    "Groq (Free Tier)": ("groq", "GROQ_API_KEY"),
+    "Google Gemini (Free Tier)": ("gemini", "GEMINI_API_KEY"),
+}
+
+AUTH_METHOD_LABELS: dict[str, str] = {
+    "email_otp": "Gmail / Email OTP",
+    "phone_otp": "Mobile Number OTP",
+    "google_oidc": "Google Sign-In (OIDC)",
+    "guest": "Guest Preview",
+}
+
+
+def get_secrets_obj() -> Mapping | None:
+    """Return st.secrets safely without raising when no secrets file exists."""
+    try:
+        return st.secrets
+    except Exception:
+        return None
+
+
+def read_config_value(key: str, clean: bool = True) -> str:
+    """Read a secret or environment variable without mutating global os.environ."""
+    return auth.read_secret_value(
+        key,
+        secrets_obj=get_secrets_obj(),
+        env=os.environ,
+        clean=clean,
+    )
+
+
+def resolve_initial_provider_index() -> int:
+    """Pick the default LLM provider index from configured secrets or environment."""
+    env_provider = read_config_value("LLM_PROVIDER").lower()
+    if not env_provider:
+        if read_config_value("GROQ_API_KEY"):
+            env_provider = "groq"
+        elif read_config_value("GEMINI_API_KEY") or read_config_value("GOOGLE_API_KEY"):
+            env_provider = "gemini"
+        else:
+            env_provider = "mistral"
+    labels = list(PROVIDER_MAP.keys())
+    return next(
+        (i for i, label in enumerate(labels) if PROVIDER_MAP[label][0] == env_provider),
+        0,
+    )
+
+
+def is_oidc_signed_in() -> bool:
+    """Return True only when Streamlit OIDC st.user reports an active login."""
+    try:
+        return bool(getattr(st.user, "is_logged_in", False))
+    except Exception:
+        return False
+
+
+def sync_oidc_user() -> None:
+    """Populate session auth_user when the user signed in via Streamlit OIDC."""
+    if st.session_state.get("auth_user") is not None:
+        return
+    if not is_oidc_signed_in():
+        return
+    try:
+        email = str(st.user.get("email") or "").strip()
+        name = str(st.user.get("name") or email.split("@")[0] or "Google User").strip()
+        picture = str(st.user.get("picture") or "").strip()
+        st.session_state["auth_user"] = auth.AuthUser(
+            identifier=email or name,
+            display_name=name,
+            method="google_oidc",
+            email=email,
+            picture=picture,
+        )
+    except Exception:
+        pass
+
+
+def get_active_user() -> auth.AuthUser | None:
+    """Return the signed-in AuthUser from session state or OIDC if authenticated."""
+    sync_oidc_user()
+    user = st.session_state.get("auth_user")
+    if isinstance(user, auth.AuthUser):
+        return user
+    return None
+
+
+def sign_out() -> None:
+    """Clear active authentication and research session state."""
+    for key in (
+        "auth_user",
+        "otp_challenge",
+        "pending_display_name",
+    ):
+        st.session_state.pop(key, None)
+    if is_oidc_signed_in():
+        try:
+            st.logout()
+        except Exception:
+            pass
+
+
+def get_runtime_api_config() -> dict:
+    """Return effective per-session LLM and Tavily credentials without mutating os.environ."""
+    selected_label = st.session_state.get("llm_provider_label")
+    if selected_label not in PROVIDER_MAP:
+        selected_label = list(PROVIDER_MAP.keys())[resolve_initial_provider_index()]
+    provider_code, llm_env_var = PROVIDER_MAP[selected_label]
+
+    env_llm_key = read_config_value(llm_env_var)
+    if provider_code == "gemini" and not env_llm_key:
+        env_llm_key = read_config_value("GOOGLE_API_KEY")
+    env_tavily_key = read_config_value("TAVILY_API_KEY")
+
+    typed_llm_key = tools.clean_api_key(st.session_state.get(f"llm_key_{provider_code}"))
+    typed_tavily_key = tools.clean_api_key(st.session_state.get("tavily_api_key_input"))
+
+    fallback_llm_keys = {
+        "mistral": tools.clean_api_key(st.session_state.get("llm_key_mistral"))
+        or read_config_value("MISTRAL_API_KEY"),
+        "groq": tools.clean_api_key(st.session_state.get("llm_key_groq"))
+        or read_config_value("GROQ_API_KEY"),
+        "gemini": tools.clean_api_key(st.session_state.get("llm_key_gemini"))
+        or read_config_value("GEMINI_API_KEY")
+        or read_config_value("GOOGLE_API_KEY"),
+    }
+
+    return {
+        "selected_label": selected_label,
+        "provider_code": provider_code,
+        "llm_env_var": llm_env_var,
+        "env_llm_key": env_llm_key,
+        "env_tavily_key": env_tavily_key,
+        "typed_llm_key": typed_llm_key,
+        "typed_tavily_key": typed_tavily_key,
+        "effective_llm_key": typed_llm_key or env_llm_key,
+        "effective_tavily_key": typed_tavily_key or env_tavily_key,
+        "fallback_llm_keys": fallback_llm_keys,
+    }
+
+
+def render_sidebar(user: auth.AuthUser) -> None:
+    """Render shared signed-in user summary and API configuration controls."""
+    with st.sidebar:
+        with st.container(border=True):
+            st.markdown(f"**{user.display_name}**")
+            method_label = AUTH_METHOD_LABELS.get(user.method, user.method)
+            st.caption(f"{user.identifier} · {method_label}")
+            if st.button(
+                "Sign out",
+                icon=":material/logout:",
+                key="sidebar_sign_out_btn",
+                width="stretch",
+            ):
+                sign_out()
+                st.rerun()
+
+        st.header("API configuration")
+        provider_labels = list(PROVIDER_MAP.keys())
+        default_index = resolve_initial_provider_index()
+        selected_label = st.selectbox(
+            "LLM provider",
+            provider_labels,
+            index=default_index,
+            key="llm_provider_label",
+        )
+        provider_code, llm_env_var = PROVIDER_MAP[selected_label]
+
+        env_llm_key = read_config_value(llm_env_var)
+        if provider_code == "gemini" and not env_llm_key:
+            env_llm_key = read_config_value("GOOGLE_API_KEY")
+        env_tavily_key = read_config_value("TAVILY_API_KEY")
+
+        status_slot = st.container()
+
+        st.text_input(
+            f"{selected_label} key",
+            type="password",
+            key=f"llm_key_{provider_code}",
+            placeholder="Configured (enter to override)" if env_llm_key else f"Enter {llm_env_var}",
+        )
+        st.text_input(
+            "Tavily API key",
+            type="password",
+            key="tavily_api_key_input",
+            placeholder="Configured (enter to override)" if env_tavily_key else "Enter TAVILY_API_KEY",
+        )
+
+        cfg = get_runtime_api_config()
+        effective_llm_key = cfg["effective_llm_key"]
+        effective_tavily_key = cfg["effective_tavily_key"]
+
+        with status_slot:
+            if effective_tavily_key and effective_llm_key:
+                if cfg["typed_llm_key"] or cfg["typed_tavily_key"]:
+                    st.success("API keys ready.")
+                else:
+                    st.success("API keys loaded from environment/secrets.")
+            elif effective_tavily_key:
+                st.info("Tavily key loaded. Enter an LLM key or run in live search fallback mode.")
+            elif effective_llm_key:
+                st.info(
+                    f"{selected_label} key loaded. Enter a Tavily key or run with fallback public web search."
+                )
+            else:
+                st.info(
+                    "Enter your API keys below (or configure them in Streamlit Secrets). "
+                    "Fallback public web search is available without a Tavily key."
+                )
+
+        if provider_code == "mistral":
+            st.caption(
+                "Mistral API requires an active paid billing budget; Groq and Google Gemini offer free API keys."
+            )
+
+        if st.button(
+            "Test API keys",
+            icon=":material/verified_user:",
+            key="test_api_keys_btn",
+            width="stretch",
+        ):
+            tavily_ok, tavily_msg = tools.validate_tavily_key(effective_tavily_key)
+            llm_ok, llm_msg = agents.validate_llm_key(provider_code, effective_llm_key)
+            if tavily_ok:
+                st.success(tavily_msg)
+            else:
+                st.error(tavily_msg)
+            if llm_ok:
+                st.success(llm_msg)
+            else:
+                st.error(llm_msg)
+
+
+def build_sources_dataframe(sources: list[dict]) -> pd.DataFrame:
+    """Build a clean dataframe of retrieved sources for interactive display."""
+    rows = []
+    for idx, src in enumerate(sources or [], start=1):
+        rows.append(
+            {
+                "#": idx,
+                "Title": str(src.get("title") or f"Source {idx}"),
+                "URL": str(src.get("url") or ""),
+                "Snippet": str(src.get("content") or "")[:240],
+            }
+        )
+    if not rows:
+        return pd.DataFrame(
+            {
+                "#": pd.Series(dtype="int"),
+                "Title": pd.Series(dtype="string"),
+                "URL": pd.Series(dtype="string"),
+                "Snippet": pd.Series(dtype="string"),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def format_full_package_markdown(result: dict) -> str:
+    """Format report, critic review, metadata, and scraped content into one downloadable Markdown file."""
+    topic = result.get("topic", "Research Report")
+    created_at = result.get("created_at") or datetime.now().strftime("%Y-%m-%d %H:%M")
+    provider_used = result.get("provider_used", "N/A")
+    search_backend = result.get("search_backend", "N/A")
+    critic_score = result.get("critic_score", "N/A")
+
+    return (
+        f"# {topic}\n\n"
+        f"- **Generated:** {created_at}\n"
+        f"- **LLM Engine:** {provider_used}\n"
+        f"- **Search Backend:** {search_backend}\n"
+        f"- **Critic Score:** {critic_score}\n\n"
+        f"---\n\n"
+        f"{result.get('report', '')}\n\n"
+        f"---\n\n"
+        f"## Critic Review\n\n"
+        f"{result.get('feedback', '')}\n\n"
+        f"---\n\n"
+        f"## Search Results\n\n"
+        f"{result.get('search_results', '')}\n\n"
+        f"---\n\n"
+        f"## Scraped Content\n\n"
+        f"{result.get('scraped_content', '')}\n"
+    )

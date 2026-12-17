@@ -88,3 +88,4 @@ langchain_mistralai
 langchain-groq
 langchain-google-genai
 streamlit>=1.57.0
+Authlib>=1.3.2
