@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
-import os
 from html import unescape
+import os
 import re
 from urllib.parse import parse_qs, quote, urlparse
+import xml.etree.ElementTree as ET
 
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
@@ -160,6 +161,45 @@ def _search_wikipedia(query: str, max_results: int = 5) -> list[dict]:
         )
     if not results:
         raise RuntimeError("Wikipedia search returned no results.")
+    return results
+
+
+def search_arxiv_raw(query: str, max_results: int = 3) -> list[dict]:
+    """Search arXiv academic preprints via the public Atom API."""
+    response = requests.get(
+        "https://export.arxiv.org/api/query",
+        params={
+            "search_query": f"all:{query}",
+            "start": 0,
+            "max_results": max(1, min(int(max_results), 10)),
+            "sortBy": "relevance",
+            "sortOrder": "descending",
+        },
+        headers={"User-Agent": "MultiAgentResearchAssistant/1.0"},
+        timeout=10,
+    )
+    response.raise_for_status()
+    root = ET.fromstring(response.text)
+    ns = {"atom": "http://www.w3.org/2005/Atom"}
+    results: list[dict] = []
+    for entry in root.findall("atom:entry", ns):
+        title_el = entry.find("atom:title", ns)
+        id_el = entry.find("atom:id", ns)
+        summary_el = entry.find("atom:summary", ns)
+        published_el = entry.find("atom:published", ns)
+        title = " ".join((title_el.text or "").split()) if title_el is not None else "arXiv Paper"
+        url = (id_el.text or "").strip() if id_el is not None else ""
+        summary = " ".join((summary_el.text or "").split()) if summary_el is not None else ""
+        pub_year = (published_el.text or "")[:4] if published_el is not None else ""
+        if url:
+            results.append(
+                {
+                    "title": f"{title} ({pub_year})" if pub_year else title,
+                    "url": url,
+                    "content": summary[:450],
+                    "source_type": "arXiv",
+                }
+            )
     return results
 
 
@@ -367,6 +407,66 @@ def web_scrape(url: str) -> str:
         return f"Error scraping {url}: {err}"
 
 
+def parallel_multi_search(
+    queries: list[str],
+    max_results: int = 6,
+    api_key: str | None = None,
+    include_arxiv: bool = False,
+) -> tuple[list[dict], list[str], list[str]]:
+    """Run multiple web sub-queries (and optional arXiv) in parallel and deduplicate URLs."""
+    clean_queries = [q.strip() for q in queries if q and q.strip()]
+    if not clean_queries:
+        clean_queries = ["research"]
+
+    per_query = max(2, min(5, max_results))
+    warnings_list: list[str] = []
+    backends_used: list[str] = []
+    merged: list[dict] = []
+    seen_urls: set[str] = set()
+    first_error: Exception | None = None
+
+    def _run_web_q(q: str):
+        return search_web_with_details(query=q, max_results=per_query, api_key=api_key)
+
+    tasks: list[tuple[str, object]] = []
+    with ThreadPoolExecutor(max_workers=min(4, len(clean_queries) + (1 if include_arxiv else 0))) as pool:
+        for q in clean_queries:
+            tasks.append(("web", pool.submit(_run_web_q, q)))
+        if include_arxiv:
+            tasks.append(("arxiv", pool.submit(search_arxiv_raw, clean_queries[0], 3)))
+
+        for kind, fut in tasks:
+            try:
+                if kind == "web":
+                    res, warn, backend = fut.result()
+                    if warn and warn not in warnings_list:
+                        warnings_list.append(warn)
+                    if backend and backend not in backends_used:
+                        backends_used.append(backend)
+                    for item in res:
+                        url = str(item.get("url") or "").strip()
+                        if url and url not in seen_urls:
+                            seen_urls.add(url)
+                            merged.append({**item, "source_type": item.get("source_type") or backend})
+                else:
+                    arxiv_res = fut.result()
+                    if arxiv_res:
+                        if "arXiv" not in backends_used:
+                            backends_used.append("arXiv")
+                        for item in arxiv_res:
+                            url = str(item.get("url") or "").strip()
+                            if url and url not in seen_urls:
+                                seen_urls.add(url)
+                                merged.append(item)
+            except Exception as exc:
+                if kind == "web" and first_error is None:
+                    first_error = exc
+
+    if not merged and first_error is not None:
+        raise first_error
+    return merged[:max(1, int(max_results))], warnings_list, backends_used
+
+
 def scrape_urls_concurrent(urls: list[str], max_workers: int = 4) -> dict[str, str]:
     """Scrape a list of URLs concurrently while preserving order and error resilience."""
     clean_urls = [u for u in urls if u]
@@ -376,4 +476,43 @@ def scrape_urls_concurrent(urls: list[str], max_workers: int = 4) -> dict[str, s
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
         results = list(pool.map(web_scrape.invoke, clean_urls))
     return dict(zip(clean_urls, results))
+
+
+@tool
+def arxiv_search(query: str) -> str:
+    """Searches arXiv academic papers and returns paper titles, URLs, and abstract excerpts."""
+    results = search_arxiv_raw(query=query, max_results=4)
+    return format_search_results(results) if results else "No matching arXiv papers found."
+
+
+@tool
+def wikipedia_search(query: str) -> str:
+    """Searches Wikipedia articles for foundational definitions and encyclopedic context."""
+    results = _search_wikipedia(query=query, max_results=4)
+    return format_search_results(results)
+
+
+def get_mcp_tool_manifest() -> list[dict]:
+    """Return MCP-compatible JSON schemas for all registered research tools."""
+    registered = [web_search, arxiv_search, wikipedia_search, web_scrape]
+    manifest: list[dict] = []
+    for t in registered:
+        schema: dict = {"type": "object", "properties": {}, "required": []}
+        try:
+            if getattr(t, "args_schema", None) is not None:
+                schema = t.args_schema.model_json_schema()
+        except Exception:
+            pass
+        manifest.append(
+            {
+                "name": t.name,
+                "description": str(t.description or "").strip(),
+                "inputSchema": schema,
+                "annotations": {
+                    "readOnlyHint": True,
+                    "openWorldHint": True,
+                },
+            }
+        )
+    return manifest
 

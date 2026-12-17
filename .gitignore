@@ -14,3 +14,7 @@ venv/
 
 # Streamlit secrets
 .streamlit/secrets.toml
+
+# Local persistent research memory database
+data/
+*.db

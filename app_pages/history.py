@@ -1,16 +1,26 @@
 import pandas as pd
 import streamlit as st
 
+import memory_store
 import ui_helpers
 
-st.title("Research history", icon=":material/history:")
-st.caption("Browse, inspect, reload, and export reports generated in this session.")
+user = ui_helpers.get_active_user()
+user_id = user.identifier if user else "default"
 
-history: list[dict] = list(st.session_state.get("research_history", []))
+st.title("Research history", icon=":material/history:")
+st.caption("Persistent SQLite memory across sessions: inspect trends, compare reports, reload, or export.")
+
+try:
+    persisted = memory_store.list_reports(user_id=user_id, limit=50)
+except Exception:
+    persisted = []
+
+history: list[dict] = persisted if persisted else list(st.session_state.get("research_history", []))
+st.session_state["research_history"] = history
 
 if not history:
     st.info(
-        "No reports generated yet in this session. Open **Research workspace** to run your first topic.",
+        "No saved reports yet. Open **Research workspace** to run your first topic.",
         icon=":material/science:",
     )
 else:
@@ -22,10 +32,14 @@ else:
             key="history_filter_query",
         )
         if st.button(
-            "Clear session history",
+            "Clear all saved history",
             icon=":material/delete:",
             key="clear_history_btn",
         ):
+            try:
+                memory_store.clear_reports(user_id=user_id)
+            except Exception:
+                pass
             st.session_state["research_history"] = []
             st.session_state.pop("latest_result", None)
             st.rerun()
@@ -44,11 +58,12 @@ else:
             [
                 {
                     "Topic": item.get("topic", "Untitled"),
+                    "Domain": item.get("domain", "General"),
                     "Depth": item.get("depth", "Standard"),
                     "Engine": item.get("provider_used", "N/A"),
-                    "Search": item.get("search_backend", "N/A"),
                     "Score": item.get("critic_score", "N/A"),
-                    "Sources": item.get("source_count", 0),
+                    "Sources": int(item.get("source_count", 0)),
+                    "Duration (s)": float(item.get("duration_seconds", 0.0)),
                     "Created": item.get("created_at", ""),
                 }
                 for item in filtered
@@ -57,15 +72,36 @@ else:
         st.dataframe(
             summary_df,
             hide_index=True,
-            alt="Summary table of research reports generated during this session",
+            alt="Summary table of persisted research reports",
         )
+
+        if len(filtered) >= 2:
+            trend_df = summary_df[["Topic", "Duration (s)", "Sources"]].copy()
+            trend_df["Topic"] = [
+                f"#{idx + 1} {str(t)[:22]}" for idx, t in enumerate(trend_df["Topic"])
+            ]
+            st.echarts_chart(
+                {
+                    "legend": {},
+                    "tooltip": {"trigger": "axis"},
+                    "dataset": {"source": trend_df},
+                    "xAxis": {"type": "category"},
+                    "yAxis": {"type": "value"},
+                    "series": [
+                        {"type": "bar", "name": "Duration (s)"},
+                        {"type": "line", "name": "Sources"},
+                    ],
+                },
+                height=260,
+                alt="Comparison of runtime duration and source count across saved research runs",
+            )
 
         labels = [
             f"{idx + 1}. {item.get('topic', 'Untitled')} ({item.get('created_at', '')})"
             for idx, item in enumerate(filtered)
         ]
         chosen_label = st.selectbox(
-            "Select a report to preview or export",
+            "Select a report to preview, reload, or delete",
             labels,
             key="history_selected_report",
         )
@@ -92,6 +128,39 @@ else:
                 key="history_download_btn",
             )
 
+            if chosen_item.get("id") and st.button(
+                "Delete entry",
+                icon=":material/delete:",
+                key="history_delete_one_btn",
+            ):
+                try:
+                    memory_store.delete_report(chosen_item["id"])
+                except Exception:
+                    pass
+                st.rerun()
+
         with st.container(border=True):
             st.subheader(chosen_item.get("topic", "Report"), icon=":material/description:")
             st.markdown(chosen_item.get("report", ""))
+
+        if len(filtered) >= 2:
+            with st.expander("Compare two reports side by side", icon=":material/compare:"):
+                c1, c2 = st.columns(2)
+                left_label = c1.selectbox("First report", labels, index=0, key="compare_left")
+                right_label = c2.selectbox(
+                    "Second report",
+                    labels,
+                    index=min(1, len(labels) - 1),
+                    key="compare_right",
+                )
+                left_item = filtered[labels.index(left_label)]
+                right_item = filtered[labels.index(right_label)]
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    with st.container(border=True):
+                        st.markdown(f"**{left_item.get('topic')}** · Score `{left_item.get('critic_score')}`")
+                        st.markdown(left_item.get("report", ""))
+                with col_b:
+                    with st.container(border=True):
+                        st.markdown(f"**{right_item.get('topic')}** · Score `{right_item.get('critic_score')}`")
+                        st.markdown(right_item.get("report", ""))

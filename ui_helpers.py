@@ -249,21 +249,62 @@ def build_sources_dataframe(sources: list[dict]) -> pd.DataFrame:
         rows.append(
             {
                 "#": idx,
+                "Source": str(src.get("source_type") or "Web"),
                 "Title": str(src.get("title") or f"Source {idx}"),
                 "URL": str(src.get("url") or ""),
-                "Snippet": str(src.get("content") or "")[:240],
+                "Snippet": str(src.get("content") or "")[:220],
             }
         )
     if not rows:
         return pd.DataFrame(
             {
                 "#": pd.Series(dtype="int"),
+                "Source": pd.Series(dtype="string"),
                 "Title": pd.Series(dtype="string"),
                 "URL": pd.Series(dtype="string"),
                 "Snippet": pd.Series(dtype="string"),
             }
         )
     return pd.DataFrame(rows)
+
+
+def build_trace_dataframe(trace: list[dict]) -> pd.DataFrame:
+    """Build a clean dataframe of LangGraph node execution traces."""
+    rows = []
+    for entry in trace or []:
+        rows.append(
+            {
+                "Step": int(entry.get("step") or 0),
+                "Agent": str(entry.get("agent") or entry.get("node") or "Agent"),
+                "Status": str(entry.get("status") or "success"),
+                "Backend / Model": str(entry.get("backend") or ""),
+                "Latency (ms)": float(entry.get("latency_ms") or 0.0),
+                "Detail": str(entry.get("detail") or ""),
+            }
+        )
+    if not rows:
+        return pd.DataFrame(
+            {
+                "Step": pd.Series(dtype="int"),
+                "Agent": pd.Series(dtype="string"),
+                "Status": pd.Series(dtype="string"),
+                "Backend / Model": pd.Series(dtype="string"),
+                "Latency (ms)": pd.Series(dtype="float"),
+                "Detail": pd.Series(dtype="string"),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def build_rubric_dataframe(rubric: dict[str, float]) -> pd.DataFrame:
+    """Build a dataframe of critic rubric dimension scores for ECharts visualization."""
+    if not rubric:
+        return pd.DataFrame(
+            {"Criterion": pd.Series(dtype="string"), "Score": pd.Series(dtype="float")}
+        )
+    return pd.DataFrame(
+        [{"Criterion": k, "Score": float(v)} for k, v in rubric.items()]
+    )
 
 
 def format_full_package_markdown(result: dict) -> str:

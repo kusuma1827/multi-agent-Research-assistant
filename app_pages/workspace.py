@@ -1,8 +1,10 @@
 from datetime import datetime
+import json
 import re
 
 import streamlit as st
 
+import memory_store
 import run_pipeline
 import ui_helpers
 
@@ -28,11 +30,12 @@ def _slugify_filename(topic: str) -> str:
 
 
 user = ui_helpers.get_active_user()
+user_id = user.identifier if user else "default"
 cfg = ui_helpers.get_runtime_api_config()
 
 st.title("AI research agent", icon=":material/science:")
 st.caption(
-    "Searches live web sources, extracts full-page articles, drafts a structured report, and evaluates it with a critic agent."
+    "LangGraph multi-agent orchestration: Query Router → Parallel Search (Web + arXiv) → Concurrent Reader → Writer → Critic Rubric → Conditional Refinement."
 )
 
 st.pills(
@@ -48,7 +51,19 @@ topic = st.text_input(
     key="research_topic",
 )
 
-ctrl_depth, ctrl_sources, ctrl_submit = st.columns([1.5, 1.0, 1.1], vertical_alignment="bottom")
+if topic.strip():
+    try:
+        related = memory_store.find_related_reports(topic.strip(), user_id=user_id, limit=2)
+        if related:
+            related_titles = ", ".join(f"'{r.get('topic')}'" for r in related)
+            st.caption(f":material/memory: Related prior research in memory: {related_titles}")
+    except Exception:
+        pass
+
+ctrl_depth, ctrl_sources, ctrl_arxiv, ctrl_submit = st.columns(
+    [1.4, 0.85, 0.9, 1.05],
+    vertical_alignment="bottom",
+)
 with ctrl_depth:
     depth = st.segmented_control(
         "Report depth",
@@ -59,12 +74,19 @@ with ctrl_depth:
     )
 with ctrl_sources:
     max_sources = st.number_input(
-        "Max web sources",
+        "Max sources",
         min_value=3,
         max_value=8,
         value=5,
         step=1,
         key="research_max_sources",
+    )
+with ctrl_arxiv:
+    include_arxiv = st.toggle(
+        "Include arXiv papers",
+        value=False,
+        key="research_include_arxiv",
+        help="Search arXiv preprints in parallel alongside web sources (auto-enabled for technical topics).",
     )
 with ctrl_submit:
     generate_clicked = st.button(
@@ -82,7 +104,7 @@ if generate_clicked:
         st.warning("Please enter a research topic before generating a report.")
     else:
         try:
-            with st.status("Running multi-agent research pipeline...", expanded=True) as status:
+            with st.status("Running LangGraph multi-agent pipeline...", expanded=True) as status:
                 st.write(f"Starting research on **{topic.strip()}** ({selected_depth})...")
 
                 def _on_progress(stage: str, msg: str) -> None:
@@ -100,6 +122,7 @@ if generate_clicked:
                     fallback_llm_keys=cfg["fallback_llm_keys"],
                     depth=selected_depth,
                     max_sources=int(max_sources),
+                    include_arxiv=bool(include_arxiv),
                     progress_callback=_on_progress,
                 )
                 status.update(
@@ -111,11 +134,15 @@ if generate_clicked:
             result["created_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
             result["depth"] = selected_depth
             result["requested_by"] = user.display_name if user else "Researcher"
+            try:
+                result["id"] = memory_store.save_report(result, user_id=user_id)
+            except Exception:
+                pass
 
             st.session_state["latest_result"] = result
             history = list(st.session_state.get("research_history", []))
             history.insert(0, result)
-            st.session_state["research_history"] = history[:20]
+            st.session_state["research_history"] = history[:30]
         except Exception as exc:
             st.error(f"Pipeline error: {exc}", title="Research failed")
 
@@ -125,7 +152,7 @@ if isinstance(latest, dict):
         st.warning(latest["search_warning"], title="Search fallback active")
 
     if latest.get("llm_warning"):
-        st.info(latest["llm_warning"], icon=":material/info:", title="LLM mode notice")
+        st.info(latest["llm_warning"], icon=":material/info:", title="Synthesis engine notice")
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Sources found", str(latest.get("source_count", 0)), border=True, height="stretch")
@@ -133,11 +160,15 @@ if isinstance(latest, dict):
     m3.metric("Critic score", str(latest.get("critic_score", "N/A")), border=True, height="stretch")
     m4.metric("Duration", f"{latest.get('duration_seconds', 0)}s", border=True, height="stretch")
 
+    report_text = str(latest.get("report", ""))
+    word_count = len(report_text.split())
+    read_mins = max(1, (word_count + 199) // 200)
     slug = _slugify_filename(latest.get("topic", "report"))
+
     with st.container(horizontal=True, vertical_alignment="center"):
         st.download_button(
             "Download report (.md)",
-            data=str(latest.get("report", "")),
+            data=report_text,
             file_name=f"{slug}-report.md",
             mime="text/markdown",
             icon=":material/download:",
@@ -153,18 +184,62 @@ if isinstance(latest, dict):
             on_click="ignore",
             key="download_full_package_btn",
         )
+        st.download_button(
+            "Export trace (.json)",
+            data=json.dumps(
+                {
+                    "topic": latest.get("topic"),
+                    "domain": latest.get("domain"),
+                    "sub_queries": latest.get("sub_queries"),
+                    "rubric": latest.get("rubric"),
+                    "execution_trace": latest.get("execution_trace"),
+                },
+                indent=2,
+            ),
+            file_name=f"{slug}-trace.json",
+            mime="application/json",
+            icon=":material/timeline:",
+            on_click="ignore",
+            key="download_trace_json_btn",
+        )
         st.caption(
-            f"Engine: **{latest.get('provider_used', 'N/A')}** · Search: **{latest.get('search_backend', 'N/A')}**"
+            f"Domain: **{latest.get('domain', 'General')}** · "
+            f"Engine: **{latest.get('provider_used', 'N/A')}** · "
+            f"Search: **{latest.get('search_backend', 'N/A')}** · "
+            f"{word_count} words (~{read_mins} min read)"
         )
 
-    tab_report, tab_critic, tab_sources, tab_scraped = st.tabs(
-        ["Final report", "Critic review", "Sources & search", "Scraped content"]
+    tab_report, tab_critic, tab_sources, tab_scraped, tab_trace = st.tabs(
+        [
+            "Final report",
+            "Critic & rubric",
+            "Sources & citations",
+            "Scraped content",
+            "Agent trace & observability",
+        ]
     )
     with tab_report:
-        st.markdown(latest.get("report", ""))
+        st.markdown(report_text)
         st.feedback("thumbs", key="workspace_report_feedback")
 
     with tab_critic:
+        rubric = latest.get("rubric") or {}
+        if rubric:
+            rubric_cols = st.columns(len(rubric))
+            for col, (crit, val) in zip(rubric_cols, rubric.items()):
+                col.metric(crit, f"{val}/10", border=True, height="stretch")
+            rubric_df = ui_helpers.build_rubric_dataframe(rubric)
+            st.echarts_chart(
+                {
+                    "tooltip": {"trigger": "axis"},
+                    "dataset": {"source": rubric_df},
+                    "xAxis": {"type": "category"},
+                    "yAxis": {"type": "value", "min": 0, "max": 10},
+                    "series": [{"type": "bar", "name": "Score (/10)"}],
+                },
+                height=260,
+                alt="Critic rubric scores across Accuracy, Depth, Citations, and Clarity",
+            )
         st.markdown(latest.get("feedback", ""))
 
     with tab_sources:
@@ -177,10 +252,42 @@ if isinstance(latest, dict):
                     "#": st.column_config.NumberColumn("#", width="small"),
                     "URL": st.column_config.LinkColumn("Source URL"),
                 },
-                alt="Live web search sources retrieved for the current research report",
+                alt="Live web and academic sources retrieved for the current research report",
             )
         with st.expander("Raw search snippets", icon=":material/travel_explore:"):
             st.text(latest.get("search_results", ""))
 
     with tab_scraped:
         st.markdown(latest.get("scraped_content", ""))
+
+    with tab_trace:
+        sub_queries = latest.get("sub_queries") or []
+        if sub_queries:
+            st.markdown("**Decomposed sub-queries:** " + " · ".join(f"`{q}`" for q in sub_queries))
+        trace_df = ui_helpers.build_trace_dataframe(latest.get("execution_trace", []))
+        if not trace_df.empty:
+            chart_df = trace_df.assign(
+                Stage=trace_df["Step"].astype(str) + ". " + trace_df["Agent"]
+            )[["Stage", "Latency (ms)"]]
+            st.echarts_chart(
+                {
+                    "tooltip": {"trigger": "axis"},
+                    "dataset": {"source": chart_df},
+                    "xAxis": {"type": "category"},
+                    "yAxis": {"type": "value", "name": "ms"},
+                    "series": [{"type": "bar", "name": "Latency (ms)"}],
+                },
+                height=250,
+                alt="Execution latency in milliseconds per multi-agent pipeline stage",
+            )
+            st.dataframe(
+                trace_df,
+                hide_index=True,
+                column_config={
+                    "Step": st.column_config.NumberColumn("Step", width="small"),
+                    "Latency (ms)": st.column_config.NumberColumn("Latency (ms)", format="%.1f ms"),
+                },
+                alt="Step-by-step LangGraph execution trace with backends and latency",
+            )
+        else:
+            st.caption("No execution trace available for this run.")

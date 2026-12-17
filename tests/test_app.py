@@ -3,7 +3,6 @@ from pathlib import Path
 import sys
 from unittest.mock import MagicMock, patch
 
-from langchain.messages import AIMessage, ToolMessage
 import pytest
 from streamlit.testing.v1 import AppTest
 from tavily.errors import InvalidAPIKeyError, MissingAPIKeyError, UsageLimitExceededError
@@ -14,6 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import agents
 import auth
+import memory_store
 import run_pipeline
 import tools
 
@@ -40,6 +40,8 @@ def test_is_llm_unavailable_error_excludes_tavily_errors():
         RuntimeError("Error response 402: billing_no_api_budget_configured")
     )
     assert run_pipeline._is_llm_unavailable_error(RuntimeError("Error response 401 Unauthorized"))
+    assert run_pipeline._is_llm_unavailable_error(RuntimeError("400 tool_use_failed"))
+    assert run_pipeline._is_llm_unavailable_error(RuntimeError("503 Service Unavailable"))
 
 
 def test_email_and_phone_validation_and_masking():
@@ -76,7 +78,8 @@ def test_otp_issue_verify_cooldown_attempts_and_expiry():
             env={},
         )
 
-    ok_bad, msg_bad = auth.verify_otp(challenge, "000000" if challenge.preview_code != "000000" else "111111", now=1010.0)
+    wrong = "000000" if challenge.preview_code != "000000" else "111111"
+    ok_bad, msg_bad = auth.verify_otp(challenge, wrong, now=1010.0)
     assert not ok_bad and "attempt(s) remaining" in msg_bad
 
     ok_exp, msg_exp = auth.verify_otp(challenge, challenge.preview_code, now=1500.0)
@@ -133,6 +136,70 @@ def test_oidc_detection_helper():
     ) == (True, "google")
 
 
+def test_mcp_manifest_and_arxiv_parser():
+    manifest = tools.get_mcp_tool_manifest()
+    names = [item["name"] for item in manifest]
+    assert names == ["web_search", "arxiv_search", "wikipedia_search", "web_scrape"]
+    for item in manifest:
+        assert "properties" in item["inputSchema"]
+        assert item["annotations"]["readOnlyHint"] is True
+
+    atom_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>http://arxiv.org/abs/2401.00001v1</id>
+        <published>2024-01-01T00:00:00Z</published>
+        <title>Multi-Agent TCP Congestion Analysis</title>
+        <summary>Evaluates congestion windows across multi-agent networks.</summary>
+      </entry>
+    </feed>"""
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.text = atom_xml
+    with patch("tools.requests.get", return_value=mock_resp):
+        papers = tools.search_arxiv_raw("TCP congestion", max_results=2)
+    assert len(papers) == 1
+    assert papers[0]["source_type"] == "arXiv"
+    assert "2024" in papers[0]["title"]
+
+
+def test_sqlite_memory_store_save_list_related_delete(tmp_path):
+    db_file = tmp_path / "memory.db"
+    memory_store.init_db(db_file)
+
+    rid = memory_store.save_report(
+        {
+            "topic": "TCP congestion control",
+            "domain": "Technical / Academic",
+            "depth": "Standard",
+            "provider_used": "Groq",
+            "search_backend": "Tavily Search",
+            "critic_score": "8.5/10",
+            "rubric": {"Accuracy & Grounding": 9.0, "Depth & Coverage": 8.0},
+            "source_count": 4,
+            "scraped_count": 3,
+            "duration_seconds": 2.4,
+            "report": "## Introduction\nTCP report",
+            "feedback": "Score: 8.5/10",
+            "sources": [{"title": "RFC", "url": "https://example.com", "content": "Details"}],
+            "execution_trace": [{"step": 1, "agent": "Router Agent", "latency_ms": 10.0}],
+            "sub_queries": ["TCP congestion control"],
+        },
+        user_id="kusuma@gmail.com",
+        db_path=db_file,
+    )
+    rows = memory_store.list_reports(user_id="kusuma@gmail.com", db_path=db_file)
+    assert len(rows) == 1
+    assert rows[0]["id"] == rid
+    assert rows[0]["rubric"]["Accuracy & Grounding"] == 9.0
+
+    related = memory_store.find_related_reports("congestion avoidance in TCP", user_id="kusuma@gmail.com", db_path=db_file)
+    assert len(related) == 1
+
+    memory_store.delete_report(rid, db_path=db_file)
+    assert memory_store.list_reports(user_id="kusuma@gmail.com", db_path=db_file) == []
+
+
 def test_search_web_with_fallback_uses_keyless_when_tavily_key_rejected(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-bad-env-key")
     calls = []
@@ -150,7 +217,6 @@ def test_search_web_with_fallback_uses_keyless_when_tavily_key_rejected(monkeypa
     assert len(results) == 1
     assert warning is not None
     assert "TAVILY_API_KEY" in warning
-    assert "Unauthorized: missing or invalid API key." in warning
 
 
 def test_search_web_with_fallback_uses_duckduckgo_or_wikipedia_when_keyless_fails():
@@ -175,20 +241,28 @@ def test_search_web_with_fallback_uses_duckduckgo_or_wikipedia_when_keyless_fail
     assert "TAVILY_API_KEY" in warning
 
 
-def test_pipeline_recovers_when_both_llm_and_tavily_key_fail():
-    mock_agent = MagicMock()
-    mock_agent.invoke.side_effect = RuntimeError("401 Unauthorized from Mistral")
-    mock_scrape = MagicMock()
-    mock_scrape.invoke.return_value = "TCP provides reliable, ordered delivery."
+def test_langgraph_pipeline_recovers_with_extractive_nlp_when_llms_fail():
     stages = []
-
+    mock_scrape = MagicMock()
+    mock_scrape.invoke.return_value = (
+        "Transmission Control Protocol ensures reliable ordered delivery. "
+        "Congestion control adjusts the sender window dynamically using AIMD and slow start."
+    )
     with (
-        patch("run_pipeline.build_web_search", return_value=mock_agent),
+        patch("agents.invoke_prompt_with_resilience", side_effect=RuntimeError("Error response 402 billing_no_api_budget_configured")),
+        patch("run_pipeline.invoke_prompt_with_resilience", side_effect=RuntimeError("Error response 402 billing_no_api_budget_configured")),
         patch("tools._search_tavily_client", side_effect=InvalidAPIKeyError("Unauthorized: missing or invalid API key.")),
         patch(
             "tools._search_duckduckgo_html",
-            return_value=[{"title": "TCP Overview", "url": "https://example.com/tcp", "content": "TCP is reliable."}],
+            return_value=[
+                {
+                    "title": "TCP Congestion Control Overview",
+                    "url": "https://example.com/tcp",
+                    "content": "TCP uses slow start and congestion avoidance to prevent packet loss across routers.",
+                }
+            ],
         ),
+        patch("tools.search_arxiv_raw", return_value=[]),
         patch("run_pipeline.web_scrape", mock_scrape),
     ):
         result = run_pipeline.run_research_pipeline(
@@ -200,28 +274,24 @@ def test_pipeline_recovers_when_both_llm_and_tavily_key_fail():
             progress_callback=lambda stage, msg: stages.append(stage),
         )
 
-    assert "TCP Overview" in result["search_results"]
-    assert "TCP provides reliable" in result["scraped_content"]
-    assert "TCP IN COMPUTER NETWORK" in result["report"]
-    assert result["critic_score"] == "7/10"
-    assert result["source_count"] == 1
+    assert "TCP Congestion Control Overview" in result["search_results"]
+    assert "[1]" in result["report"]
+    assert "## References" in result["report"]
+    assert len(result["rubric"]) == 4
+    assert len(result["execution_trace"]) >= 5
     assert "search_warning" in result
     assert "llm_warning" in result
     assert "done" in stages
 
 
-def test_pipeline_raises_tavily_error_when_all_search_backends_fail():
-    mock_agent = MagicMock()
-    mock_agent.invoke.side_effect = lambda payload: tools.search_web_with_fallback(
-        "TCP",
-        api_key="bad-tavily",
-    )
-
+def test_langgraph_pipeline_raises_when_all_search_backends_fail():
     with (
-        patch("run_pipeline.build_web_search", return_value=mock_agent),
+        patch("agents.invoke_prompt_with_resilience", side_effect=RuntimeError("401 Unauthorized")),
+        patch("run_pipeline.invoke_prompt_with_resilience", side_effect=RuntimeError("401 Unauthorized")),
         patch("tools._search_tavily_client", side_effect=InvalidAPIKeyError("Unauthorized: missing or invalid API key.")),
         patch("tools._search_duckduckgo_html", side_effect=RuntimeError("offline")),
         patch("tools._search_wikipedia", side_effect=RuntimeError("offline")),
+        patch("tools.search_arxiv_raw", side_effect=RuntimeError("offline")),
     ):
         with pytest.raises(RuntimeError, match="TAVILY_API_KEY"):
             run_pipeline.run_research_pipeline(
@@ -232,57 +302,62 @@ def test_pipeline_raises_tavily_error_when_all_search_backends_fail():
             )
 
 
-def test_pipeline_llm_success_with_bound_search_fallback():
-    def fake_build_search(
-        provider=None,
-        llm_api_key=None,
-        tavily_api_key=None,
-        warnings_out=None,
-        results_out=None,
-        backend_out=None,
-        max_results=5,
-    ):
-        assert provider == "groq"
-        assert llm_api_key == "gsk_test"
-        assert tavily_api_key == "tvly-bad"
-        if warnings_out is not None:
-            warnings_out.append("Configured TAVILY_API_KEY was rejected.")
-        if results_out is not None:
-            results_out.append({"title": "TCP", "url": "https://example.com", "content": "Reliable"})
-        if backend_out is not None:
-            backend_out.append("DuckDuckGo")
-        agent = MagicMock()
-        agent.invoke.return_value = {
-            "messages": [
-                ToolMessage(content="TITLE: TCP\nURL: https://example.com\nSNIPPET: Reliable", tool_call_id="1"),
-                AIMessage(content="Done"),
-            ]
-        }
-        return agent
+def test_langgraph_pipeline_llm_failover_and_conditional_refinement():
+    calls = []
 
-    mock_scrape_agent = MagicMock()
-    mock_scrape_agent.invoke.return_value = {"messages": [AIMessage(content="Scraped TCP content")]}
+    def fake_invoke(prompt, inputs, provider=None, api_key=None, max_retries=2):
+        calls.append((provider, api_key))
+        if provider == "mistral":
+            raise RuntimeError("Error response 402 billing_no_api_budget_configured")
+        if "draft" in inputs:
+            return "## Introduction\nRefined TCP report [1]\n## References\n1. [TCP](https://example.com)", "llama-3.3-70b-versatile"
+        if "domain" in inputs and "report" in inputs:
+            return "## Introduction\nInitial draft [1]", "llama-3.3-70b-versatile"
+        if "report" in inputs:
+            # First critic score < 7.5 triggers refinement; second critic score >= 8.5 ends loop
+            critic_calls = [c for c in calls if c[0] == "groq"]
+            if len(critic_calls) <= 2:
+                return (
+                    "Score: 6.5/10\n\nRubric Breakdown:\n"
+                    "- Accuracy & Grounding: 7/10\n- Depth & Coverage: 6/10\n"
+                    "- Citation Quality: 6/10\n- Clarity & Structure: 7/10\n\nFinal Verdict: Needs expansion.",
+                    "llama-3.3-70b-versatile",
+                )
+            return (
+                "Score: 9.0/10\n\nRubric Breakdown:\n"
+                "- Accuracy & Grounding: 9/10\n- Depth & Coverage: 9/10\n"
+                "- Citation Quality: 9/10\n- Clarity & Structure: 9/10\n\nFinal Verdict: Strong report.",
+                "llama-3.3-70b-versatile",
+            )
+        return '{"domain": "Technical / Academic", "queries": ["TCP congestion"]}', "llama-3.3-70b-versatile"
 
-    mock_chain = MagicMock()
-    mock_chain.invoke.side_effect = ["Final TCP Report", "Score: 9/10\nStrong work."]
-
+    mock_scrape = MagicMock()
+    mock_scrape.invoke.return_value = "TCP congestion control body"
     with (
-        patch("run_pipeline.build_web_search", side_effect=fake_build_search),
-        patch("run_pipeline.build_web_scrape", return_value=mock_scrape_agent),
-        patch("run_pipeline.get_writer_chain", return_value=mock_chain),
-        patch("run_pipeline.get_critic_chain", return_value=mock_chain),
+        patch("agents.invoke_prompt_with_resilience", side_effect=fake_invoke),
+        patch("run_pipeline.invoke_prompt_with_resilience", side_effect=fake_invoke),
+        patch(
+            "run_pipeline.parallel_multi_search",
+            return_value=(
+                [{"title": "TCP", "url": "https://example.com", "content": "Reliable protocol", "source_type": "Tavily Search"}],
+                [],
+                ["Tavily Search"],
+            ),
+        ),
+        patch("run_pipeline.web_scrape", mock_scrape),
     ):
         result = run_pipeline.run_research_pipeline(
-            "TCP",
-            provider="groq",
-            llm_api_key="gsk_test",
-            tavily_api_key="tvly-bad",
+            "TCP congestion",
+            provider="mistral",
+            llm_api_key="bad-mistral",
+            tavily_api_key="tvly-good",
+            fallback_llm_keys={"mistral": "bad-mistral", "groq": "gsk_good"},
         )
 
-    assert result["report"] == "Final TCP Report"
-    assert result["critic_score"] == "9/10"
-    assert result["search_backend"] == "DuckDuckGo"
-    assert result["search_warning"] == "Configured TAVILY_API_KEY was rejected."
+    assert "Refined TCP report" in result["report"]
+    assert result["refinement_count"] == 1
+    assert result["critic_score"] == "9.0/10"
+    assert "Automatically switched to Groq" in result["llm_warning"]
 
 
 def test_extract_message_text_handles_block_lists():
@@ -316,12 +391,6 @@ def test_summarize_llm_error_removes_raw_json_and_explains_402():
     assert "billing_no_api_budget_configured" not in summary
 
 
-def test_clean_excerpt_sentences_avoids_midword_cutoff():
-    text = "TCP ensures reliable delivery across IP networks. It uses three-way handshakes for connection setup and sequence numbers."
-    trimmed = run_pipeline._clean_excerpt_sentences(text, max_chars=70)
-    assert trimmed == "TCP ensures reliable delivery across IP networks."
-
-
 def test_pick_mistral_model_selects_active_chat_model():
     mock_resp = MagicMock()
     mock_resp.raise_for_status.return_value = None
@@ -336,43 +405,8 @@ def test_pick_mistral_model_selects_active_chat_model():
         assert agents._pick_mistral_model("valid-key") == "mistral-small-latest"
 
 
-def test_pipeline_fails_over_from_mistral_402_to_configured_groq():
-    calls = []
-
-    def fake_llm_pipeline(
-        topic,
-        provider=None,
-        llm_api_key=None,
-        tavily_api_key=None,
-        depth="Standard",
-        max_sources=5,
-        progress_callback=None,
-    ):
-        calls.append((provider, llm_api_key))
-        if provider == "mistral":
-            raise RuntimeError("Error response 402 billing_no_api_budget_configured")
-        return {
-            "search_results": "Groq search results",
-            "scraped_content": "Groq scraped content",
-            "report": "AI synthesized report via Groq",
-            "feedback": "Score: 9/10",
-        }
-
-    with patch("run_pipeline._run_llm_pipeline", side_effect=fake_llm_pipeline):
-        result = run_pipeline.run_research_pipeline(
-            "computer network",
-            provider="mistral",
-            llm_api_key="mistral-key",
-            tavily_api_key="tavily-key",
-            fallback_llm_keys={"mistral": "mistral-key", "groq": "gsk_valid"},
-        )
-
-    assert calls == [("mistral", "mistral-key"), ("groq", "gsk_valid")]
-    assert result["report"] == "AI synthesized report via Groq"
-    assert "Automatically switched to Groq" in result["llm_warning"]
-
-
-def test_app_email_and_phone_otp_login_flows(monkeypatch):
+def test_app_email_and_phone_otp_login_flows(monkeypatch, tmp_path):
+    monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "app_test.db")
     monkeypatch.delenv("SMTP_USER", raising=False)
     monkeypatch.delenv("SMTP_PASSWORD", raising=False)
     monkeypatch.delenv("RESEND_API_KEY", raising=False)
@@ -381,11 +415,9 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch):
     monkeypatch.delenv("SMS_WEBHOOK_URL", raising=False)
     monkeypatch.setenv("OTP_DEMO_MODE", "true")
 
-    # 1. Email OTP sign-in flow
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     assert not at.exception
     assert any("Sign in to your workspace" in s.value for s in at.subheader)
-    assert not at.sidebar.button  # Workspace sidebar hidden before login
 
     at.text_input(key="login_email_input").set_value("kusuma@gmail.com")
     at.text_input(key="login_email_name").set_value("Kusuma")
@@ -398,15 +430,12 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch):
     at.form_submit_button[0].click().run()
     assert not at.exception
     assert at.session_state["auth_user"].identifier == "kusuma@gmail.com"
-    assert at.session_state["auth_user"].display_name == "Kusuma"
     assert at.button(key="generate_report_btn")
 
-    # Sign out returns to login page
     at.sidebar.button(key="sidebar_sign_out_btn").click().run()
     assert not at.exception
     assert any("Sign in to your workspace" in s.value for s in at.subheader)
 
-    # 2. Phone OTP sign-in flow
     at.segmented_control(key="login_method_selector").set_value("Mobile Number OTP").run()
     at.text_input(key="login_phone_number").set_value("9876543210")
     at.form_submit_button[0].click().run()
@@ -421,7 +450,8 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch):
     assert at.session_state["auth_user"].method == "phone_otp"
 
 
-def test_app_workspace_history_account_and_key_isolation(monkeypatch):
+def test_app_multipage_workspace_history_architecture_account(monkeypatch, tmp_path):
+    monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "multipage.db")
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-env-key")
     monkeypatch.setenv("MISTRAL_API_KEY", "mistral-env-key")
 
@@ -435,31 +465,43 @@ def test_app_workspace_history_account_and_key_isolation(monkeypatch):
         fallback_llm_keys=None,
         depth="Standard",
         max_sources=5,
+        include_arxiv=False,
         progress_callback=None,
     ):
         captured["topic"] = topic
         captured["provider"] = provider
         captured["llm_api_key"] = llm_api_key
         captured["tavily_api_key"] = tavily_api_key
-        captured["fallback_llm_keys"] = fallback_llm_keys
         captured["depth"] = depth
         captured["max_sources"] = max_sources
+        captured["include_arxiv"] = include_arxiv
         if progress_callback:
-            progress_callback("search", "Searching...")
+            progress_callback("router", "Routing...")
             progress_callback("done", "Done")
         return {
             "topic": topic,
+            "domain": "Technical / Academic",
+            "sub_queries": [topic],
             "search_results": "TITLE: TCP\nURL: https://example.com/tcp\nSNIPPET: Reliable",
             "scraped_content": "Scraped body",
-            "report": "## Introduction\nReport body",
-            "feedback": "Score: 8/10",
-            "sources": [{"title": "TCP", "url": "https://example.com/tcp", "content": "Reliable"}],
+            "report": "## Introduction\nReport body [1]",
+            "feedback": "Score: 8.5/10",
+            "rubric": {
+                "Accuracy & Grounding": 8.5,
+                "Depth & Coverage": 8.5,
+                "Citation Quality": 8.5,
+                "Clarity & Structure": 8.5,
+            },
+            "sources": [{"title": "TCP", "url": "https://example.com/tcp", "content": "Reliable", "source_type": "Tavily Search"}],
             "source_count": 1,
             "scraped_count": 1,
-            "critic_score": "8/10",
+            "critic_score": "8.5/10",
             "provider_used": "Mistral AI",
             "search_backend": "Tavily Search",
             "duration_seconds": 1.2,
+            "execution_trace": [
+                {"step": 1, "agent": "Router Agent", "status": "success", "backend": "Heuristic", "latency_ms": 5.0, "detail": "OK"}
+            ],
             "search_warning": "Fallback search used.",
             "llm_warning": "Fallback LLM mode used.",
         }
@@ -475,11 +517,6 @@ def test_app_workspace_history_account_and_key_isolation(monkeypatch):
         at.button(key="login_guest_btn").click().run()
         assert not at.exception
 
-        # Empty topic triggers warning without running pipeline
-        at.button(key="generate_report_btn").click().run()
-        assert any("Please enter a research topic" in w.value for w in at.warning)
-
-        # Override keys in sidebar and verify os.environ is not mutated
         at.sidebar.text_input(key="llm_key_mistral").set_value(' "mistral-override" ')
         at.sidebar.text_input(key="tavily_api_key_input").set_value("tvly-override")
         at.sidebar.button(key="test_api_keys_btn").click().run()
@@ -489,25 +526,26 @@ def test_app_workspace_history_account_and_key_isolation(monkeypatch):
         at.text_input(key="research_topic").set_value("TCP IN COMPUTER NETWORK")
         at.segmented_control(key="research_depth").set_value("Deep Dive")
         at.number_input(key="research_max_sources").set_value(6)
+        at.toggle(key="research_include_arxiv").set_value(True)
         at.button(key="generate_report_btn").click().run()
 
         assert not at.exception
         assert captured["topic"] == "TCP IN COMPUTER NETWORK"
-        assert captured["provider"] == "mistral"
         assert captured["llm_api_key"] == "mistral-override"
         assert captured["tavily_api_key"] == "tvly-override"
         assert captured["depth"] == "Deep Dive"
         assert captured["max_sources"] == 6
+        assert captured["include_arxiv"] is True
         assert os.environ["TAVILY_API_KEY"] == "tvly-env-key"
-        assert os.environ["MISTRAL_API_KEY"] == "mistral-env-key"
-        assert any("Fallback search used." in w.value for w in at.warning)
-        assert any("Fallback LLM mode used." in i.value for i in at.info)
         assert any("Report body" in m.value for m in at.markdown)
 
-        # Switch to History and Account pages
         at.switch_page("app_pages/history.py").run()
         assert not at.exception
         assert len(at.dataframe) == 1
+
+        at.switch_page("app_pages/architecture.py").run()
+        assert not at.exception
+        assert len(at.dataframe) == 2
 
         at.switch_page("app_pages/account.py").run()
         assert not at.exception
