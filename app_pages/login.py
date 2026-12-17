@@ -145,6 +145,10 @@ with center_col:
                         )
                         st.session_state.pop("otp_challenge", None)
                         st.session_state.pop("pending_display_name", None)
+                        st.session_state.pop("research_history_loaded_for", None)
+                        st.session_state.pop("chat_threads", None)
+                        st.session_state.pop("active_thread_id", None)
+                        st.session_state["_redirect_to_workspace"] = True
                         st.rerun()
                     else:
                         st.error(msg)
@@ -271,6 +275,10 @@ with center_col:
                         )
                         st.session_state.pop("otp_challenge", None)
                         st.session_state.pop("pending_display_name", None)
+                        st.session_state.pop("research_history_loaded_for", None)
+                        st.session_state.pop("chat_threads", None)
+                        st.session_state.pop("active_thread_id", None)
+                        st.session_state["_redirect_to_workspace"] = True
                         st.rerun()
                     else:
                         st.error(msg)
@@ -350,10 +358,10 @@ with center_col:
                         key="login_guest_btn",
                         width="stretch",
                     ):
-                        st.session_state["auth_user"] = auth.AuthUser(
-                            identifier="guest@workspace.local",
-                            display_name=guest_name.strip() or "Guest Researcher",
-                            method="guest",
-                        )
+                        st.session_state["auth_user"] = auth.create_guest_user(guest_name)
                         st.session_state.pop("otp_challenge", None)
+                        st.session_state.pop("research_history_loaded_for", None)
+                        st.session_state.pop("chat_threads", None)
+                        st.session_state.pop("active_thread_id", None)
+                        st.session_state["_redirect_to_workspace"] = True
                         st.rerun()

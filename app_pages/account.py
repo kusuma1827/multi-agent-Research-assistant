@@ -4,6 +4,7 @@ import os
 import streamlit as st
 
 import auth
+import memory_store
 import ui_helpers
 
 st.title("Account & setup", icon=":material/manage_accounts:")
@@ -16,7 +17,7 @@ capabilities = auth.get_delivery_capabilities(secrets_obj=secrets_obj, env=os.en
 if user is not None:
     signed_in_str = datetime.fromtimestamp(user.logged_in_at).strftime("%Y-%m-%d %H:%M:%S")
     with st.container(border=True):
-        st.subheader("Signed-in profile", icon=":material/person:")
+        st.subheader("Active session profile", icon=":material/person:")
         st.table(
             {
                 "Display name": user.display_name,
@@ -26,9 +27,17 @@ if user is not None:
             },
             border="horizontal",
             width="content",
-            alt="Current signed-in user session profile",
+            alt="Current user session profile",
         )
-        if st.button(
+        if ui_helpers.is_guest_user(user):
+            if st.button(
+                "Sign in to sync history",
+                type="primary",
+                icon=":material/login:",
+                key="account_sign_in_btn",
+            ):
+                st.switch_page("app_pages/login.py")
+        elif st.button(
             "Sign out",
             type="primary",
             icon=":material/logout:",
@@ -37,9 +46,14 @@ if user is not None:
             ui_helpers.sign_out()
             st.rerun()
 
-st.subheader("Authentication delivery channels", icon=":material/verified_user:")
+st.subheader("Public website & authentication channels", icon=":material/verified_user:")
 st.table(
     {
+        "Public access mode": "Login gate required"
+        if auth.is_login_required(secrets_obj=secrets_obj, env=os.environ)
+        else "Open chat first (guest isolated)",
+        "Storage backend": memory_store.get_storage_backend_name(),
+        "Guest hourly rate limit": f"{auth.get_public_rate_limit_per_hour(secrets_obj=secrets_obj, env=os.environ)} runs/hr",
         "Gmail / Email OTP": capabilities["email"],
         "Mobile Number OTP": capabilities["sms"],
         "Google OIDC": capabilities["oidc"],
@@ -49,15 +63,23 @@ st.table(
     },
     border="horizontal",
     width="content",
-    alt="Configured authentication and OTP delivery channel status",
+    alt="Configured public website access, database storage, and authentication channel status",
 )
 
-with st.expander("How to configure live Gmail OTP, SMS OTP, and Google Sign-In", icon=":material/key:"):
+with st.expander("How to configure live Gmail OTP, SMS OTP, Google Sign-In, and Website Secrets", icon=":material/key:"):
     st.markdown(
-        "Add any of the optional keys below to your `.env` file or Streamlit Cloud **Secrets** "
-        "to switch from Preview OTP mode to real email/SMS delivery:"
+        "Add any of the optional keys below to your `.env` file, cloud environment variables, or Streamlit Cloud **Secrets** "
+        "to switch from demo/SQLite mode to full public website production:"
     )
     st.code(
+        "# --- Shared AI & Search Keys (for public visitors) ---\n"
+        'GROQ_API_KEY = "gsk_..."\n'
+        'GEMINI_API_KEY = "AIza..."\n'
+        'TAVILY_API_KEY = "tvly-..."\n\n'
+        "# --- Public Website Controls & Persistent Postgres ---\n"
+        'REQUIRE_LOGIN = "false"\n'
+        'PUBLIC_RATE_LIMIT_PER_HOUR = "20"\n'
+        'DATABASE_URL = "postgresql://user:pass@host:5432/dbname"\n\n'
         "# --- Gmail SMTP OTP ---\n"
         'SMTP_HOST = "smtp.gmail.com"\n'
         'SMTP_PORT = "587"\n'
@@ -75,7 +97,7 @@ with st.expander("How to configure live Gmail OTP, SMS OTP, and Google Sign-In",
         'SMS_WEBHOOK_URL = "https://your-sms-gateway.example/send"\n\n'
         "# --- Optional Google Sign-In (OIDC) ---\n"
         "[auth]\n"
-        'redirect_uri = "https://<your-app>.streamlit.app/oauth2callback"\n'
+        'redirect_uri = "https://<your-domain>/oauth2callback"\n'
         'cookie_secret = "<strong-random-secret>"\n'
         'client_id = "<google-client-id>"\n'
         'client_secret = "<google-client-secret>"\n'

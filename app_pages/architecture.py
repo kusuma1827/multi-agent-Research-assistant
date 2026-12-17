@@ -45,7 +45,7 @@ st.mermaid_chart(
         W --> C["Critic Agent<br/>(4-Criterion Rubric)"]
         C -->|"Score < 7.5 (LLM)"| RF["Refiner Agent"]
         RF --> C
-        C -->|"Accepted"| M["SQLite Memory & UI"]
+        C -->|"Accepted"| M["Persistent Memory & UI"]
     """,
     alt="LangGraph workflow from query routing and parallel search through writer, critic rubric, conditional refiner, and SQLite memory",
 )

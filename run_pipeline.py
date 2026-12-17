@@ -16,6 +16,7 @@ from agents import (
     build_web_scrape,
     build_web_search,
     critic_prompt,
+    followup_prompt,
     get_critic_chain,
     get_writer_chain,
     invoke_prompt_with_resilience,
@@ -199,6 +200,10 @@ def _is_llm_unavailable_error(exc: Exception) -> bool:
         "timeout",
         "timed out",
         "connect",
+        "connection",
+        "getaddrinfo",
+        "name or service not known",
+        "nodename nor servname",
         "empty response",
     )
     return any(m in msg for m in markers)
@@ -856,11 +861,14 @@ def _run_direct_research_fallback(
     started_at = time.time()
     domain, sub_queries = plan_research_queries(topic)[:2]
     _notify(progress_callback, "search", f"Searching live sources for '{topic}'...")
-    raw_results, search_warning, search_backend = search_web_with_details(
-        topic,
+    raw_results, warnings_list, backends_used = parallel_multi_search(
+        queries=sub_queries,
         max_results=max(1, min(int(max_sources), 10)),
         api_key=tavily_api_key,
+        include_arxiv=bool(include_arxiv) or domain == "Technical / Academic",
     )
+    search_warning = "\n".join(warnings_list) if warnings_list else None
+    search_backend = ", ".join(backends_used) if backends_used else "Web Search"
     search_text = format_search_results(raw_results)
 
     scrape_limit = 5 if depth == "Deep Dive" else (2 if depth == "Executive Brief" else 4)
@@ -1081,6 +1089,163 @@ def run_research_pipeline(
             include_arxiv=include_arxiv,
             progress_callback=progress_callback,
         )
+
+
+def _format_followup_sources(research_context: dict, max_sources: int = 8) -> str:
+    """Build compact numbered source context for follow-up Q&A."""
+    sources = list(research_context.get("sources") or [])[:max_sources]
+    lines: list[str] = []
+    for idx, src in enumerate(sources, start=1):
+        title = str(src.get("title") or f"Source {idx}").strip()
+        url = str(src.get("url") or "").strip()
+        content = str(src.get("content") or "").strip()[:500]
+        lines.append(f"[{idx}] {title} ({url})\n{content}")
+    if lines:
+        return "\n\n".join(lines)
+    return str(research_context.get("search_results") or "")[:3000]
+
+
+def _format_chat_history_for_prompt(chat_history: list[dict] | None, max_turns: int = 6) -> str:
+    """Format recent user/assistant turns into a concise prompt transcript."""
+    turns: list[str] = []
+    for msg in list(chat_history or [])[-max_turns:]:
+        role = "User" if msg.get("role") == "user" else "Assistant"
+        content = str(msg.get("content") or "").strip()
+        if content:
+            turns.append(f"{role}: {content[:800]}")
+    return "\n".join(turns) or "No prior follow-up turns."
+
+
+def _answer_followup_extractive(question: str, research_context: dict) -> str:
+    """Answer a follow-up question deterministically from the report and sources when LLMs fail."""
+    topic = str(research_context.get("topic") or "this topic").strip()
+    report = str(research_context.get("report") or "")
+    sources = list(research_context.get("sources") or [])
+    scraped = str(research_context.get("scraped_content") or "")
+
+    q_terms = set(_tokenize(question))
+    candidate_pool: list[tuple[float, str, str]] = []
+
+    for sent in re.split(r"(?<=[.!?])\s+", " ".join(report.replace("#", " ").split())):
+        clean = sent.strip()
+        if len(clean) < 35:
+            continue
+        overlap = len(q_terms & set(_tokenize(clean)))
+        if overlap > 0:
+            candidate_pool.append((overlap * 2.0 + 0.5, clean, ""))
+
+    for idx, src in enumerate(sources, start=1):
+        snippet = str(src.get("content") or "").strip()
+        for sent in re.split(r"(?<=[.!?])\s+", " ".join(snippet.split())):
+            clean = sent.strip()
+            if len(clean) < 35:
+                continue
+            overlap = len(q_terms & set(_tokenize(clean)))
+            if overlap > 0:
+                candidate_pool.append((overlap * 2.0, clean, f"[{idx}]"))
+
+    if not candidate_pool and scraped:
+        salient = _select_salient_sentences(question, scraped, max_sentences=3)
+        for sent in salient:
+            candidate_pool.append((1.0, sent, ""))
+
+    candidate_pool.sort(key=lambda item: item[0], reverse=True)
+    picked: list[str] = []
+    seen: set[str] = set()
+    for _, sent, cite in candidate_pool:
+        key = sent[:50].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        suffix = f" {cite}" if cite and cite not in sent else ""
+        picked.append(f"- {sent}{suffix}")
+        if len(picked) >= 4:
+            break
+
+    if not picked:
+        return (
+            f"Based on the gathered research for **{topic}**, I did not find an exact match for "
+            f"\"{question}\" in the existing report. Turn on **New web search** above to search "
+            f"live sources specifically for this follow-up question."
+        )
+
+    bullets = "\n".join(picked)
+    return (
+        f"Here is what the gathered sources and report for **{topic}** show regarding **{question}**:\n\n"
+        f"{bullets}"
+    )
+
+
+def answer_followup_question(
+    question: str,
+    research_context: dict,
+    chat_history: list[dict] | None = None,
+    provider: str | None = None,
+    llm_api_key: str | None = None,
+    fallback_llm_keys: dict[str, str] | None = None,
+) -> dict:
+    """Answer a conversational follow-up question grounded in prior research, with LLM failover."""
+    started_at = time.time()
+    topic = str(research_context.get("topic") or "Research topic").strip()
+    report_text = str(research_context.get("report") or "")[:5500]
+    sources_text = _format_followup_sources(research_context)
+    history_text = _format_chat_history_for_prompt(chat_history)
+
+    primary_provider = (provider or "").strip().lower() or None
+    answer_text, used_prov, _, model_used, errors = _try_llm_providers_for_prompt(
+        prompt=followup_prompt,
+        inputs={
+            "topic": topic,
+            "history": history_text,
+            "report": report_text or "No prior report generated yet.",
+            "sources": sources_text or "No sources captured yet.",
+            "question": question,
+        },
+        primary_provider=primary_provider,
+        primary_key=llm_api_key,
+        fallback_llm_keys=fallback_llm_keys,
+    )
+
+    duration = round(time.time() - started_at, 2)
+    if answer_text and used_prov:
+        prov_label = _PROVIDER_LABELS.get(used_prov, used_prov.upper())
+        provider_used = f"{prov_label} ({model_used})" if model_used else prov_label
+        out: dict[str, Any] = {
+            "answer": answer_text,
+            "provider_used": provider_used,
+            "duration_seconds": duration,
+        }
+        if used_prov != _resolve_provider(primary_provider) and errors:
+            out["llm_warning"] = f"{errors[0]} Automatically switched to {provider_used}."
+        return out
+
+    fallback_answer = _answer_followup_extractive(question, research_context)
+    reason = errors[0] if errors else "No active LLM key configured."
+    return {
+        "answer": fallback_answer,
+        "provider_used": "Extractive QA Fallback",
+        "duration_seconds": duration,
+        "llm_warning": (
+            f"{reason} Answered from the existing report and sources. "
+            "Add a Groq or Google Gemini key in API settings for conversational AI replies."
+        ),
+    }
+
+
+def suggest_followup_prompts(topic: str, domain: str = "General Research") -> dict[str, str]:
+    """Return concise follow-up suggestion pills mapped to full conversational prompts."""
+    clean_topic = str(topic or "this topic").strip()
+    if "Technical" in str(domain):
+        return {
+            "Explain simply": f"Explain the core architecture and key concepts of {clean_topic} in simple terms.",
+            "Compare trade-offs": f"Compare the main approaches, strengths, and limitations covered for {clean_topic}.",
+            "Key takeaways": f"Summarize the top 5 practical takeaways and open challenges for {clean_topic}.",
+        }
+    return {
+        "Simplify key points": f"Summarize the key findings on {clean_topic} in clear bullet points.",
+        "Pros & limitations": f"What are the biggest advantages, risks, and limitations of {clean_topic}?",
+        "Study notes": f"Turn the research on {clean_topic} into concise study notes with 3 key questions.",
+    }
 
 
 if __name__ == "__main__":

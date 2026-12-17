@@ -7,6 +7,7 @@ import re
 import secrets
 import smtplib
 import time
+import uuid
 
 import requests
 
@@ -200,6 +201,34 @@ def is_guest_login_allowed(secrets_obj: Mapping | None = None, env: Mapping[str,
     """Return True unless ALLOW_GUEST_LOGIN is explicitly set to false."""
     flag = read_secret_value("ALLOW_GUEST_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
     return flag not in {"0", "false", "no", "off"}
+
+
+def is_login_required(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
+    """Return True only when REQUIRE_LOGIN explicitly forces a sign-in gate before workspace access."""
+    flag = read_secret_value("REQUIRE_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
+    return flag in {"1", "true", "yes", "on"}
+
+
+def get_public_rate_limit_per_hour(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> int:
+    """Return max hourly research runs per public guest session (0 disables)."""
+    raw = read_secret_value("PUBLIC_RATE_LIMIT_PER_HOUR", secrets_obj=secrets_obj, env=env, clean=False)
+    if not raw:
+        return 20
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 20
+
+
+def create_guest_user(display_name: str | None = None) -> AuthUser:
+    """Create a per-session isolated guest user so concurrent visitors never share history."""
+    cleaned_name = str(display_name or "").strip() or "Guest"
+    session_token = uuid.uuid4().hex[:12]
+    return AuthUser(
+        identifier=f"guest:{session_token}",
+        display_name=cleaned_name,
+        method="guest",
+    )
 
 
 def is_oidc_configured(secrets_obj: Mapping | None = None) -> tuple[bool, str | None]:

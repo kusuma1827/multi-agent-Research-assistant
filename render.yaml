@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: ai-research-assistant
+    runtime: docker
+    plan: free
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: REQUIRE_LOGIN
+        value: "false"
+      - key: PUBLIC_RATE_LIMIT_PER_HOUR
+        value: "20"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false

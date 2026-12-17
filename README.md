@@ -1,36 +1,59 @@
 # Multi-Agent Research Assistant
 
-A final-year capstone multi-agent AI research system built with **LangGraph**, **LangChain**, **Tavily Search**, **arXiv**, **BeautifulSoup**, and **Streamlit**. The application automates the entire research lifecycle—query routing & decomposition, parallel multi-source retrieval, concurrent full-page extraction, citation-grounded synthesis, 4-criterion rubric critique with conditional refinement, execution observability, and persistent SQLite memory—protected behind a multi-method login experience.
+A ChatGPT- and Perplexity-style multi-agent AI research web application built with **LangGraph**, **LangChain**, **Tavily Search**, **arXiv**, **BeautifulSoup**, and **Streamlit**. Anyone can open the website in a browser, ask research questions, watch live multi-agent reasoning steps, inspect citation-grounded reports, and ask conversational follow-up questions.
 
 ## Live Demo
 
-🚀 https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
+https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
 
-## Capstone Architecture & Implemented Future Scope
+## Key Features
 
-Every limitation noted in the initial presentation architecture has been implemented:
+1. **ChatGPT-Style Conversational Research & Report Studio (`app_pages/workspace.py`)**:
+   - **Chat assistant (default)**: Open directly into chat with clickable topic suggestions, live streaming responses (`st.write_stream`), compact agent step timelines, interactive follow-up Q&A (`answer_followup_question`), clickable follow-up prompts, and sidebar chat threads (`New chat` + `Recent chats`).
+   - **Report studio**: Structured topic bar with persistent search bar history, depth controls (`Executive Brief`, `Standard`, `Deep Dive`), arXiv toggle, ECharts quality/latency charts, and Markdown / JSON trace downloads.
+2. **LangGraph Multi-Agent Orchestration (`run_pipeline.py`)**:
+   - **Router Agent** classifies domain and decomposes queries into focused sub-queries.
+   - **Parallel Search Agent** executes web + optional **arXiv** queries concurrently via `ThreadPoolExecutor`.
+   - **Concurrent Reader Agent** scrapes primary URLs in parallel with Wikipedia REST fallback.
+   - **Writer, Critic & Conditional Refiner Loop** synthesizes inline-cited Markdown (`[1]`, `[2]`), evaluates a 4-criterion rubric, and refines drafts scoring below `7.5/10`.
+3. **All-LLM Resilience & Zero-Key Fallback**:
+   - Automatically retries across candidate models, fails over across `Groq`, `Google Gemini`, and `Mistral AI`, and falls back to TF-IDF extractive NLP synthesis + DuckDuckGo/Wikipedia/arXiv when no paid API keys are active.
+4. **Public Website Ready (`auth.py`, `memory_store.py`)**:
+   - **Open public entry + isolated guests**: Visitors land directly in chat with unique per-session `guest:<id>` isolation so users never see each other's chats or history (set `REQUIRE_LOGIN="true"` to enforce a login screen first).
+   - **Built-in guest rate limit**: Configurable `PUBLIC_RATE_LIMIT_PER_HOUR` protects shared server API keys while allowing visitors to enter their own keys in **API & model settings**.
+   - **SQLite locally + PostgreSQL in production**: Automatically uses PostgreSQL when `DATABASE_URL` is configured (Render, Neon, Supabase) or falls back to SQLite (`data/research_memory.db`).
+   - **Optional Sign-In**: Supports Gmail/Email OTP (Resend / Gmail SMTP), Mobile Number OTP (Twilio / Fast2SMS / Webhook), and Google Sign-In (`st.login()`).
 
-1. **Explicit Multi-Agent Orchestration & Routing (`LangGraph StateGraph`)**:
-   - **Router Agent** classifies the research domain (`Technical / Academic`, `Current Developments`, `General Research`) and decomposes queries into focused sub-queries.
-   - **Parallel Search Agent** executes sub-queries + optional **arXiv** paper retrieval concurrently via `ThreadPoolExecutor` and deduplicates numbered citations `[1]..[N]`.
-   - **Concurrent Reader Agent** scrapes multiple candidate URLs simultaneously (`scrape_urls_concurrent`) with Wikipedia REST fallback.
-   - **Writer Agent** produces structured Markdown reports with inline citations `[1]`, `[2]` across 3 depth modes (`Executive Brief`, `Standard`, `Deep Dive`).
-   - **Critic & Conditional Refiner Loop** evaluates 4 rubric dimensions (`Accuracy & Grounding`, `Depth & Coverage`, `Citation Quality`, `Clarity & Structure`) and triggers a conditional refinement pass when the score is below `7.5/10`.
-2. **All-LLM Resilience & Extractive NLP Synthesis Fallback**:
-   - Handles `400/401/402/403/404/429/5xx`, timeouts, tool-calling rejections, and missing keys without crashing.
-   - Retries with backoff across candidate models within the selected provider, fails over automatically across configured providers (`Groq`, `Google Gemini`, `Mistral AI`), and falls back to TF-IDF keyword sentence scoring with inline citations when no active LLM key is available.
-3. **Observability & Execution Traces**:
-   - Records per-node stage latency, status, backend/model, and detail into `execution_trace`, visualized via interactive Apache ECharts charts and JSON trace export.
-4. **MCP-Compatible Tool Layer & Live Sandbox (`app_pages/architecture.py`)**:
-   - Exposes `get_mcp_tool_manifest()` JSON schemas for `web_search`, `arxiv_search`, `wikipedia_search`, and `web_scrape` with an interactive tool tester.
-5. **Persistent SQLite Memory (`memory_store.py`)**:
-   - Persists reports, rubric scores, sources, and execution traces in `data/research_memory.db` across sessions, surfaces related prior research automatically, and enables side-by-side report comparison in **Research history**.
-6. **Multi-Method Sign-In Page (`app_pages/login.py` + `auth.py`)**:
-   - **Gmail / Email OTP** (salted SHA-256 hash, TTL, cooldown, Resend/Gmail SMTP + Preview OTP fallback).
-   - **Mobile Number OTP** (country-aware E.164 normalization, Twilio / Fast2SMS / SMS Webhook + Preview OTP fallback).
-   - **Google Sign-In (OIDC)** via native `st.login()` and optional **Guest Preview Access**.
+---
 
-## Setup Instructions
+## Launch as a Public Website (For Others to Use)
+
+### Option 1: Free Hosting on Streamlit Community Cloud (`*.streamlit.app`)
+1. Push this repository to GitHub (make sure `.env` and `.streamlit/secrets.toml` are never committed).
+2. Open [share.streamlit.io](https://share.streamlit.io) → **Create app** (or open your existing app) with **Main file path** = `app.py`.
+3. Go to **App settings → Sharing** and set access to **Public** so anyone with the URL can open it without logging into GitHub.
+4. Go to **App settings → Secrets** and add your shared keys (use [`.streamlit/secrets.toml.example`](.streamlit/secrets.toml.example) as a guide):
+   ```toml
+   GROQ_API_KEY = "gsk_..."
+   GEMINI_API_KEY = "AIza..."
+   TAVILY_API_KEY = "tvly-..."
+   REQUIRE_LOGIN = "false"
+   PUBLIC_RATE_LIMIT_PER_HOUR = "20"
+   # Optional persistent PostgreSQL (Neon / Supabase) so history survives restarts:
+   # DATABASE_URL = "postgresql://..."
+   ```
+5. Share your `https://<your-app>.streamlit.app/` URL with anyone.
+
+### Option 2: Custom-Domain Website (`yourname.com`) via Render / Railway / Cloud Run
+This repository includes a production [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml):
+1. Create a free PostgreSQL database on [Neon](https://neon.tech), [Supabase](https://supabase.com), or Render so saved reports and chat threads persist permanently.
+2. Deploy via **Render** (connect your GitHub repo using `render.yaml`), **Railway**, or **Google Cloud Run** (`gcloud run deploy --source .`).
+3. Add environment variables (`GROQ_API_KEY`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `DATABASE_URL`, `REQUIRE_LOGIN=false`, `PUBLIC_RATE_LIMIT_PER_HOUR=20`).
+4. Attach your custom domain in the hosting dashboard (e.g., `research.yourdomain.com`) with automatic HTTPS.
+
+---
+
+## Local Development & Tests
 
 ```bash
 git clone https://github.com/kusuma1827/multi-agent-Research-assistant.git
@@ -44,7 +67,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Run tests:
+Run automated tests:
 
 ```bash
 pytest -v tests/test_app.py
@@ -52,6 +75,4 @@ pytest -v tests/test_app.py
 
 ## Author
 
-Created by **Kusumarani P**
-
-GitHub: https://github.com/kusuma1827
+Created by **Kusumarani P** — GitHub: https://github.com/kusuma1827

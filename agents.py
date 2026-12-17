@@ -525,6 +525,33 @@ Report to evaluate:
 """),
 ])
 
+followup_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "You are a helpful AI research assistant in an interactive conversation. "
+        "Answer follow-up questions clearly using the existing research report, grounded sources, and prior turns. "
+        "Cite source numbers like [1], [2] when referencing evidence, and state clearly if a question goes beyond the gathered sources.",
+    ),
+    (
+        "human",
+        """Original Research Topic: {topic}
+
+Recent Conversation:
+{history}
+
+Existing Research Report:
+{report}
+
+Grounded Sources:
+{sources}
+
+User Follow-Up Question:
+{question}
+
+Provide a clear, well-structured Markdown answer with inline citations [1], [2] where applicable.""",
+    ),
+])
+
 
 def parse_critic_rubric(feedback_text: str) -> dict[str, float]:
     """Extract the 4-dimension critic rubric scores from critic output."""

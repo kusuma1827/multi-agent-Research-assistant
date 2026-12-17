@@ -1,4 +1,6 @@
+from collections.abc import Mapping
 import json
+import os
 from pathlib import Path
 import sqlite3
 import time
@@ -6,15 +8,52 @@ import uuid
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "research_memory.db"
 _MODULE_API_VERSION = 2
+_INITIALIZED_PG_URLS: set[str] = set()
 
 
-def _connect(db_path: Path | str | None = None) -> sqlite3.Connection:
-    """Open a SQLite connection and ensure parent directories and schema exist."""
-    resolved = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(resolved), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
+def _resolve_database_url(db_path: Path | str | None = None) -> str:
+    """Return a PostgreSQL DATABASE_URL when db_path is unset and a Postgres URL is configured."""
+    if db_path is not None:
+        return ""
+    url = str(os.environ.get("DATABASE_URL") or "").strip()
+    if not url:
+        try:
+            import streamlit as st
+
+            url = str(st.secrets.get("DATABASE_URL") or "").strip()
+        except Exception:
+            url = ""
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://") :]
+    return url if url.startswith("postgresql://") else ""
+
+
+def get_storage_backend_name(db_path: Path | str | None = None) -> str:
+    """Return a human-readable storage backend label for diagnostics."""
+    return "PostgreSQL (DATABASE_URL)" if _resolve_database_url(db_path) else "SQLite (local file)"
+
+
+class _DbHandle:
+    """Thin adapter supporting both SQLite and PostgreSQL with unified SQL queries."""
+
+    def __init__(self, conn, is_postgres: bool = False):
+        self.conn = conn
+        self.is_postgres = is_postgres
+
+    def execute(self, sql: str, params: tuple = ()):
+        query = sql.replace("?", "%s") if self.is_postgres else sql
+        return self.conn.execute(query, params)
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+
+def _ensure_schema(db: _DbHandle) -> None:
+    """Create research_reports, search_history, and chat_threads tables if missing."""
+    db.execute(
         """
         CREATE TABLE IF NOT EXISTS research_reports (
             id TEXT PRIMARY KEY,
@@ -43,7 +82,7 @@ def _connect(db_path: Path | str | None = None) -> sqlite3.Connection:
         )
         """
     )
-    conn.execute(
+    db.execute(
         """
         CREATE TABLE IF NOT EXISTS search_history (
             user_id TEXT NOT NULL,
@@ -54,8 +93,49 @@ def _connect(db_path: Path | str | None = None) -> sqlite3.Connection:
         )
         """
     )
-    conn.commit()
-    return conn
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_threads (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            messages_json TEXT NOT NULL DEFAULT '[]',
+            latest_result_json TEXT NOT NULL DEFAULT '{}',
+            created_ts REAL NOT NULL,
+            updated_ts REAL NOT NULL
+        )
+        """
+    )
+    db.commit()
+
+
+def _connect(db_path: Path | str | None = None) -> _DbHandle:
+    """Open a SQLite or PostgreSQL connection and ensure schema tables exist."""
+    pg_url = _resolve_database_url(db_path)
+    if pg_url:
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+
+            conn = psycopg.connect(pg_url, row_factory=dict_row, connect_timeout=5)
+            db = _DbHandle(conn, is_postgres=True)
+            if pg_url not in _INITIALIZED_PG_URLS:
+                _ensure_schema(db)
+                _INITIALIZED_PG_URLS.add(pg_url)
+            return db
+        except ImportError as exc:
+            raise RuntimeError(
+                "DATABASE_URL is configured for PostgreSQL, but 'psycopg' is not installed. "
+                "Add 'psycopg[binary]' to requirements.txt."
+            ) from exc
+
+    resolved = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(resolved), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    db = _DbHandle(conn, is_postgres=False)
+    _ensure_schema(db)
+    return db
 
 
 def init_db(db_path: Path | str | None = None) -> None:
@@ -78,13 +158,36 @@ def save_report(
     try:
         conn.execute(
             """
-            INSERT OR REPLACE INTO research_reports (
+            INSERT INTO research_reports (
                 id, user_id, topic, domain, depth, provider_used, search_backend,
                 critic_score, rubric_json, source_count, scraped_count,
                 duration_seconds, report, feedback, search_results, scraped_content,
                 sources_json, trace_json, sub_queries_json, search_warning,
                 llm_warning, created_at, created_ts
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                user_id = excluded.user_id,
+                topic = excluded.topic,
+                domain = excluded.domain,
+                depth = excluded.depth,
+                provider_used = excluded.provider_used,
+                search_backend = excluded.search_backend,
+                critic_score = excluded.critic_score,
+                rubric_json = excluded.rubric_json,
+                source_count = excluded.source_count,
+                scraped_count = excluded.scraped_count,
+                duration_seconds = excluded.duration_seconds,
+                report = excluded.report,
+                feedback = excluded.feedback,
+                search_results = excluded.search_results,
+                scraped_content = excluded.scraped_content,
+                sources_json = excluded.sources_json,
+                trace_json = excluded.trace_json,
+                sub_queries_json = excluded.sub_queries_json,
+                search_warning = excluded.search_warning,
+                llm_warning = excluded.llm_warning,
+                created_at = excluded.created_at,
+                created_ts = excluded.created_ts
             """,
             (
                 record_id,
@@ -118,7 +221,7 @@ def save_report(
     return record_id
 
 
-def _row_to_dict(row: sqlite3.Row) -> dict:
+def _row_to_dict(row: Mapping | sqlite3.Row) -> dict:
     item = dict(row)
     for json_col, target_key, default in (
         ("rubric_json", "rubric", {}),
@@ -303,6 +406,127 @@ def clear_search_history(
             "DELETE FROM search_history WHERE user_id = ?",
             (str(user_id or "default"),),
         )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _row_to_thread_dict(row) -> dict:
+    item = dict(row)
+    try:
+        item["messages"] = json.loads(item.pop("messages_json") or "[]")
+    except Exception:
+        item["messages"] = []
+    try:
+        latest = json.loads(item.pop("latest_result_json") or "{}")
+        item["latest_result"] = latest if isinstance(latest, dict) and latest else None
+    except Exception:
+        item["latest_result"] = None
+    return item
+
+
+def save_chat_thread(
+    thread_id: str,
+    user_id: str,
+    title: str,
+    messages: list[dict],
+    latest_result: dict | None = None,
+    db_path: Path | str | None = None,
+) -> str:
+    """Persist a ChatGPT-style conversation thread and its active research context."""
+    tid = str(thread_id or uuid.uuid4().hex[:12])
+    uid = str(user_id or "default")
+    clean_title = " ".join(str(title or "New chat").split()).strip()[:120] or "New chat"
+    now = time.time()
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO chat_threads (
+                id, user_id, title, messages_json, latest_result_json, created_ts, updated_ts
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                user_id = excluded.user_id,
+                title = excluded.title,
+                messages_json = excluded.messages_json,
+                latest_result_json = excluded.latest_result_json,
+                updated_ts = excluded.updated_ts
+            """,
+            (
+                tid,
+                uid,
+                clean_title,
+                json.dumps(messages or []),
+                json.dumps(latest_result or {}),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return tid
+
+
+def list_chat_threads(
+    user_id: str = "default",
+    limit: int = 25,
+    db_path: Path | str | None = None,
+) -> list[dict]:
+    """Return saved conversation threads for a user ordered most-recently-updated first."""
+    uid = str(user_id or "default")
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM chat_threads WHERE user_id = ? ORDER BY updated_ts DESC LIMIT ?",
+            (uid, int(limit)),
+        ).fetchall()
+        return [_row_to_thread_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_chat_thread(
+    thread_id: str,
+    user_id: str | None = None,
+    db_path: Path | str | None = None,
+) -> dict | None:
+    """Fetch a single conversation thread by ID."""
+    conn = _connect(db_path)
+    try:
+        if user_id:
+            row = conn.execute(
+                "SELECT * FROM chat_threads WHERE id = ? AND user_id = ?",
+                (str(thread_id), str(user_id)),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM chat_threads WHERE id = ?",
+                (str(thread_id),),
+            ).fetchone()
+        return _row_to_thread_dict(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def delete_chat_thread(thread_id: str, db_path: Path | str | None = None) -> None:
+    """Delete a single persisted chat thread by ID."""
+    conn = _connect(db_path)
+    try:
+        conn.execute("DELETE FROM chat_threads WHERE id = ?", (str(thread_id),))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def clear_chat_threads(user_id: str | None = None, db_path: Path | str | None = None) -> None:
+    """Clear persisted chat threads for a user (or all users if None)."""
+    conn = _connect(db_path)
+    try:
+        if user_id:
+            conn.execute("DELETE FROM chat_threads WHERE user_id = ?", (str(user_id),))
+        else:
+            conn.execute("DELETE FROM chat_threads")
         conn.commit()
     finally:
         conn.close()

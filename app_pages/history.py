@@ -12,15 +12,17 @@ st.caption("Persistent SQLite memory across sessions: inspect trends, compare re
 
 try:
     persisted = memory_store.list_reports(user_id=user_id, limit=50)
+    db_loaded = True
 except Exception:
     persisted = []
+    db_loaded = False
 
-history: list[dict] = persisted if persisted else list(st.session_state.get("research_history", []))
+history: list[dict] = persisted if db_loaded else list(st.session_state.get("research_history", []))
 st.session_state["research_history"] = history
 
 if not history:
     st.info(
-        "No saved reports yet. Open **Research workspace** to run your first topic.",
+        "No saved reports yet. Open **Research chat** to run your first topic.",
         icon=":material/science:",
     )
 else:
@@ -114,8 +116,7 @@ else:
                 icon=":material/science:",
                 key="history_load_btn",
             ):
-                st.session_state["latest_result"] = chosen_item
-                st.session_state["research_topic"] = chosen_item.get("topic", "")
+                ui_helpers.load_result_into_chat(chosen_item, user_id=user_id)
                 st.switch_page("app_pages/workspace.py")
 
             st.download_button(
@@ -133,10 +134,17 @@ else:
                 icon=":material/delete:",
                 key="history_delete_one_btn",
             ):
+                deleted_id = chosen_item["id"]
                 try:
-                    memory_store.delete_report(chosen_item["id"])
+                    memory_store.delete_report(deleted_id)
                 except Exception:
                     pass
+                st.session_state["research_history"] = [
+                    r for r in history if r.get("id") != deleted_id
+                ]
+                latest = st.session_state.get("latest_result")
+                if isinstance(latest, dict) and latest.get("id") == deleted_id:
+                    st.session_state.pop("latest_result", None)
                 st.rerun()
 
         with st.container(border=True):

@@ -423,6 +423,7 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch, tmp_path):
     monkeypatch.delenv("FAST2SMS_API_KEY", raising=False)
     monkeypatch.delenv("SMS_WEBHOOK_URL", raising=False)
     monkeypatch.setenv("OTP_DEMO_MODE", "true")
+    monkeypatch.setenv("REQUIRE_LOGIN", "true")
 
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     assert not at.exception
@@ -439,7 +440,7 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch, tmp_path):
     at.form_submit_button[0].click().run()
     assert not at.exception
     assert at.session_state["auth_user"].identifier == "kusuma@gmail.com"
-    assert at.button(key="generate_report_btn")
+    assert at.chat_input(key="chat_prompt_input")
 
     at.sidebar.button(key="sidebar_sign_out_btn").click().run()
     assert not at.exception
@@ -459,10 +460,76 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch, tmp_path):
     assert at.session_state["auth_user"].method == "phone_otp"
 
 
+def test_public_open_chat_guest_isolation_and_followup_flow(monkeypatch, tmp_path):
+    monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "public_chat.db")
+    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
+
+    at_a = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    at_b = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    assert not at_a.exception
+    assert not at_b.exception
+    user_a = at_a.session_state["auth_user"]
+    user_b = at_b.session_state["auth_user"]
+    assert user_a.method == "guest" and user_b.method == "guest"
+    assert user_a.identifier.startswith("guest:")
+    assert user_a.identifier != user_b.identifier
+    assert at_a.chat_input(key="chat_prompt_input")
+
+    fake_result = {
+        "topic": "Zero trust architecture",
+        "domain": "Technical / Academic",
+        "sub_queries": ["Zero trust architecture"],
+        "search_results": "TITLE: NIST 800-207\nURL: https://example.com/zt\nSNIPPET: Never trust, always verify.",
+        "scraped_content": "Zero trust removes implicit network trust.",
+        "report": "## Introduction\nZero trust verifies every request [1].\n## References\n1. [NIST](https://example.com/zt)",
+        "feedback": "Score: 8.8/10",
+        "rubric": {
+            "Accuracy & Grounding": 9.0,
+            "Depth & Coverage": 8.5,
+            "Citation Quality": 9.0,
+            "Clarity & Structure": 8.5,
+        },
+        "sources": [{"title": "NIST 800-207", "url": "https://example.com/zt", "content": "Never trust, always verify.", "source_type": "Web"}],
+        "source_count": 1,
+        "scraped_count": 1,
+        "critic_score": "8.8/10",
+        "provider_used": "Groq (llama-3.3-70b-versatile)",
+        "search_backend": "DuckDuckGo",
+        "duration_seconds": 1.1,
+        "execution_trace": [{"step": 1, "agent": "Router Agent", "status": "success", "backend": "Heuristic", "latency_ms": 2.0, "detail": "OK"}],
+    }
+
+    with (
+        patch("run_pipeline.run_research_pipeline", return_value=fake_result) as mock_pipe,
+        patch(
+            "run_pipeline.answer_followup_question",
+            return_value={
+                "answer": "In simple terms, Zero Trust verifies identity and device posture on every request [1].",
+                "provider_used": "Groq (llama-3.3-70b-versatile)",
+                "duration_seconds": 0.4,
+            },
+        ) as mock_follow,
+    ):
+        at_a.chat_input(key="chat_prompt_input").set_value("Zero trust architecture").run()
+        assert not at_a.exception
+        assert mock_pipe.call_count == 1
+        assert any("Zero trust verifies every request" in m.value for m in at_a.markdown)
+
+        at_a.chat_input(key="chat_prompt_input").set_value("Explain that simply").run()
+        assert not at_a.exception
+        assert mock_follow.call_count == 1
+        assert any("verifies identity and device posture" in m.value for m in at_a.markdown)
+
+    # Guest B must not see Guest A's saved reports or chat threads
+    assert memory_store.list_reports(user_id=user_b.identifier, db_path=tmp_path / "public_chat.db") == []
+    assert memory_store.list_chat_threads(user_id=user_b.identifier, db_path=tmp_path / "public_chat.db") == []
+
+
 def test_app_multipage_workspace_history_architecture_account(monkeypatch, tmp_path):
     monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "multipage.db")
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-env-key")
     monkeypatch.setenv("MISTRAL_API_KEY", "mistral-env-key")
+    monkeypatch.setenv("REQUIRE_LOGIN", "true")
 
     captured = {}
 
@@ -532,6 +599,7 @@ def test_app_multipage_workspace_history_architecture_account(monkeypatch, tmp_p
         assert any("Tavily rejected the key" in e.value for e in at.sidebar.error)
         assert any("Mistral AI API key is valid." in s.value for s in at.sidebar.success)
 
+        at.segmented_control(key="workspace_mode").set_value("Report studio").run()
         at.text_input(key="research_topic").set_value("TCP IN COMPUTER NETWORK")
         at.segmented_control(key="research_depth").set_value("Deep Dive")
         at.number_input(key="research_max_sources").set_value(6)
@@ -610,6 +678,7 @@ def test_reload_safe_auth_user_and_workspace_legacy_pipeline_signature(monkeypat
     with patch("run_pipeline.run_research_pipeline", legacy_pipeline):
         at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10)
         at.session_state["auth_user"] = stale_user
+        at.session_state["workspace_mode"] = "Report studio"
         at.run()
         assert not at.exception
         assert at.button(key="generate_report_btn")
@@ -626,4 +695,110 @@ def test_reload_safe_auth_user_and_workspace_legacy_pipeline_signature(monkeypat
     at2 = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     assert not at2.exception
     assert run_pipeline._MODULE_API_VERSION == 2
+
+
+def test_followup_qa_and_chat_thread_persistence(monkeypatch, tmp_path):
+    for env_var in ("MISTRAL_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(env_var, raising=False)
+    db_file = tmp_path / "threads.db"
+    memory_store.init_db(db_file)
+    msgs = [
+        {"id": "u1", "role": "user", "content": "Quantum error correction"},
+        {"id": "a1", "role": "assistant", "content": "Surface codes protect qubits [1]."},
+    ]
+    tid = memory_store.save_chat_thread(
+        thread_id="thread-1",
+        user_id="guest:abc123",
+        title="Quantum error correction",
+        messages=msgs,
+        latest_result={"topic": "Quantum error correction", "report": "Surface codes use parity checks [1]."},
+        db_path=db_file,
+    )
+    assert tid == "thread-1"
+    loaded = memory_store.list_chat_threads(user_id="guest:abc123", db_path=db_file)
+    assert len(loaded) == 1
+    assert loaded[0]["messages"][1]["content"] == "Surface codes protect qubits [1]."
+
+    # Follow-up falls back cleanly to extractive QA when no LLM key is active
+    reply = run_pipeline.answer_followup_question(
+        question="How do surface codes work?",
+        research_context={
+            "topic": "Quantum error correction",
+            "report": "Surface codes detect bit-flip and phase-flip errors using syndrome measurements [1].",
+            "sources": [{"title": "Quantum Paper", "url": "https://example.com/q", "content": "Surface codes use stabilizer parity checks."}],
+        },
+        provider="mistral",
+        llm_api_key="",
+        fallback_llm_keys={},
+    )
+    assert "Surface codes" in reply["answer"]
+    assert reply["provider_used"] == "Extractive QA Fallback"
+
+    # Follow-up uses LLM when available
+    with patch("run_pipeline.invoke_prompt_with_resilience", return_value=("Parity checks detect errors [1].", "llama-3.3-70b-versatile")):
+        llm_reply = run_pipeline.answer_followup_question(
+            question="Explain parity checks",
+            research_context={"topic": "Quantum error correction", "report": "Report", "sources": []},
+            provider="groq",
+            llm_api_key="gsk_test",
+        )
+    assert "Parity checks detect errors [1]." in llm_reply["answer"]
+    assert "Groq" in llm_reply["provider_used"]
+
+    # DbHandle converts placeholders cleanly for PostgreSQL mode
+    fake_pg = MagicMock()
+    handle = memory_store._DbHandle(fake_pg, is_postgres=True)
+    handle.execute("SELECT * FROM chat_threads WHERE user_id = ? LIMIT ?", ("u1", 5))
+    fake_pg.execute.assert_called_once_with(
+        "SELECT * FROM chat_threads WHERE user_id = %s LIMIT %s",
+        ("u1", 5),
+    )
+
+    memory_store.delete_chat_thread("thread-1", db_path=db_file)
+    assert memory_store.get_chat_thread("thread-1", db_path=db_file) is None
+
+
+def test_history_delete_last_report_sidebar_new_chat_and_oidc_guest_upgrade(monkeypatch, tmp_path):
+    monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "delete_nav.db")
+    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
+
+    at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    guest_id = at.session_state["auth_user"].identifier
+    memory_store.save_report(
+        {
+            "id": "rep-only",
+            "topic": "Single saved topic",
+            "report": "## Introduction\nBody [1]",
+            "feedback": "Score: 8.5/10",
+            "sources": [],
+            "source_count": 0,
+            "scraped_count": 0,
+            "critic_score": "8.5/10",
+            "duration_seconds": 0.5,
+        },
+        user_id=guest_id,
+    )
+
+    at.switch_page("app_pages/history.py").run()
+    assert not at.exception
+    assert len(at.dataframe) == 1
+
+    # Deleting the only saved report must clear the history view instead of restoring stale state
+    at.button(key="history_delete_one_btn").click().run()
+    assert not at.exception
+    assert len(at.dataframe) == 0
+    assert any("No saved reports yet" in info.value for info in at.info)
+
+    # Clicking "New chat" from History navigates back to the Research chat workspace
+    at.sidebar.button(key="sidebar_new_chat_btn").click().run()
+    assert not at.exception
+    assert at.chat_input(key="chat_prompt_input")
+
+    # Signed-in OIDC user upgrades an existing guest session cleanly
+    at.user = {"is_logged_in": True, "name": "Kusuma", "email": "kusuma@gmail.com"}
+    at.run()
+    assert not at.exception
+    assert at.session_state["auth_user"].method == "google_oidc"
+    assert at.session_state["auth_user"].identifier == "kusuma@gmail.com"
+
 

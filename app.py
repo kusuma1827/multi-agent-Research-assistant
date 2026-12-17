@@ -1,4 +1,5 @@
 import importlib
+import os
 from pathlib import Path
 import sys
 
@@ -8,7 +9,6 @@ import streamlit as st
 load_dotenv()
 
 st.set_page_config(
-    page_title="AI Research Agent",
     page_icon=":material/science:",
     layout="wide",
 )
@@ -67,7 +67,7 @@ for _name, _ in _RELOAD_ORDER:
     if _p.exists():
         getattr(sys, "_ai_research_module_mtimes")[_name] = _p.stat().st_mtime_ns
 
-active_user = ui_helpers.get_active_user()
+active_user = ui_helpers.ensure_active_user()
 
 if active_user is None:
     st.session_state.pop("research_history_loaded_for", None)
@@ -92,36 +92,48 @@ else:
         except Exception:
             st.session_state.setdefault("research_history", [])
             st.session_state.setdefault("search_history", [])
+        st.session_state.pop("chat_threads", None)
+        st.session_state.pop("active_thread_id", None)
         st.session_state["research_history_loaded_for"] = user_key
 
     ui_helpers.render_sidebar(active_user)
-    page = st.navigation(
-        [
+    pages = [
+        st.Page(
+            "app_pages/workspace.py",
+            title="Research chat",
+            icon=":material/chat:",
+            default=True,
+            help="ChatGPT-style research assistant and report studio powered by LangGraph multi-agent orchestration.",
+        ),
+        st.Page(
+            "app_pages/history.py",
+            title="Research history",
+            icon=":material/history:",
+            help="Browse persistent memory, compare reports side by side, view quality trends, and export Markdown.",
+        ),
+        st.Page(
+            "app_pages/architecture.py",
+            title="Architecture & tools",
+            icon=":material/hub:",
+            help="Inspect the LangGraph architecture, MCP tool schemas, live tool tester, and benchmark metrics.",
+        ),
+        st.Page(
+            "app_pages/account.py",
+            title="Account & setup",
+            icon=":material/manage_accounts:",
+            help="View your session identity, storage backend, OTP delivery channels, and website launch setup.",
+        ),
+    ]
+    if ui_helpers.is_guest_user(active_user):
+        pages.append(
             st.Page(
-                "app_pages/workspace.py",
-                title="Research workspace",
-                icon=":material/science:",
-                help="Run LangGraph multi-agent search, concurrent scraping, citation synthesis, and AI critique.",
-            ),
-            st.Page(
-                "app_pages/history.py",
-                title="Research history",
-                icon=":material/history:",
-                help="Browse persistent SQLite history, compare reports, view quality trends, and export Markdown.",
-            ),
-            st.Page(
-                "app_pages/architecture.py",
-                title="Architecture & tools",
-                icon=":material/hub:",
-                help="Inspect the LangGraph architecture, MCP tool schemas, live tool tester, and benchmark metrics.",
-            ),
-            st.Page(
-                "app_pages/account.py",
-                title="Account & setup",
-                icon=":material/manage_accounts:",
-                help="View your signed-in profile, OTP delivery backends, and Secrets configuration guide.",
-            ),
-        ],
-        position="top",
-    )
+                "app_pages/login.py",
+                title="Sign in",
+                icon=":material/login:",
+                help="Sign in with Gmail/Email OTP, Mobile OTP, or Google to save history across devices.",
+            )
+        )
+    page = st.navigation(pages, position="top")
+    if st.session_state.pop("_redirect_to_workspace", False) and page.url_path != "":
+        st.switch_page("app_pages/workspace.py")
     page.run()
