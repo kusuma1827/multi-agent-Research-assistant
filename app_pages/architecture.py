@@ -7,8 +7,8 @@ import memory_store
 import tools
 import ui_helpers
 
-user = ui_helpers.get_active_user()
-user_id = user.identifier if user else "default"
+user = ui_helpers.require_authenticated_user()
+user_id = user.identifier
 
 st.title("Architecture & MCP tools", icon=":material/hub:")
 st.caption(

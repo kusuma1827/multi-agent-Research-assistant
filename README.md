@@ -18,11 +18,10 @@ https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
    - **Writer, Critic & Conditional Refiner Loop** synthesizes inline-cited Markdown (`[1]`, `[2]`), evaluates a 4-criterion rubric, and refines drafts scoring below `7.5/10`.
 3. **All-LLM Resilience & Zero-Key Fallback**:
    - Automatically retries across candidate models, fails over across `Groq`, `Google Gemini`, and `Mistral AI`, and falls back to TF-IDF extractive NLP synthesis + DuckDuckGo/Wikipedia/arXiv when no paid API keys are active.
-4. **Public Website Ready (`auth.py`, `memory_store.py`)**:
-   - **Open public entry + isolated guests**: Visitors land directly in chat with unique per-session `guest:<id>` isolation so users never see each other's chats or history (set `REQUIRE_LOGIN="true"` to enforce a login screen first).
-   - **Built-in guest rate limit**: Configurable `PUBLIC_RATE_LIMIT_PER_HOUR` protects shared server API keys while allowing visitors to enter their own keys in **API & model settings**.
-   - **SQLite locally + PostgreSQL in production**: Automatically uses PostgreSQL when `DATABASE_URL` is configured (Render, Neon, Supabase) or falls back to SQLite (`data/research_memory.db`).
-   - **Optional Sign-In**: Supports Gmail/Email OTP (Resend / Gmail SMTP), Mobile Number OTP (Twilio / Fast2SMS / Webhook), and Google Sign-In (`st.login()`).
+4. **Login Gate & Multi-User Isolation (`auth.py`, `memory_store.py`)**:
+   - **Mandatory Sign-In by Default**: Visitors must authenticate via **Email & Password** (salted PBKDF2-SHA256 account sign-up / sign-in), **Gmail/Email OTP** (Resend / Gmail SMTP), **Mobile Number OTP** (Twilio / Fast2SMS / Webhook), or **Google Sign-In** (`st.login()`) before accessing the workspace (`REQUIRE_LOGIN="true"`, `ALLOW_GUEST_LOGIN="false"`).
+   - **SQLite locally + PostgreSQL in production**: Automatically uses PostgreSQL when `DATABASE_URL` is configured (Render, Neon, Supabase) or falls back to SQLite (`data/research_memory.db`) for user accounts, saved reports, search history, and chat threads.
+   - **Optional Open Guest Mode**: Set `REQUIRE_LOGIN="false"` and `ALLOW_GUEST_LOGIN="true"` only if you want anonymous `guest:<id>` preview access with `PUBLIC_RATE_LIMIT_PER_HOUR`.
 
 ---
 
@@ -37,7 +36,8 @@ https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
    GROQ_API_KEY = "gsk_..."
    GEMINI_API_KEY = "AIza..."
    TAVILY_API_KEY = "tvly-..."
-   REQUIRE_LOGIN = "false"
+   REQUIRE_LOGIN = "true"
+   ALLOW_GUEST_LOGIN = "false"
    PUBLIC_RATE_LIMIT_PER_HOUR = "20"
    # Optional persistent PostgreSQL (Neon / Supabase) so history survives restarts:
    # DATABASE_URL = "postgresql://..."
@@ -48,7 +48,7 @@ https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
 This repository includes a production [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml):
 1. Create a free PostgreSQL database on [Neon](https://neon.tech), [Supabase](https://supabase.com), or Render so saved reports and chat threads persist permanently.
 2. Deploy via **Render** (connect your GitHub repo using `render.yaml`), **Railway**, or **Google Cloud Run** (`gcloud run deploy --source .`).
-3. Add environment variables (`GROQ_API_KEY`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `DATABASE_URL`, `REQUIRE_LOGIN=false`, `PUBLIC_RATE_LIMIT_PER_HOUR=20`).
+3. Add environment variables (`GROQ_API_KEY`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `DATABASE_URL`, `REQUIRE_LOGIN=true`, `ALLOW_GUEST_LOGIN=false`).
 4. Attach your custom domain in the hosting dashboard (e.g., `research.yourdomain.com`) with automatic HTTPS.
 
 ---

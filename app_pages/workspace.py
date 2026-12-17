@@ -153,8 +153,8 @@ def _render_result_badges(result: dict) -> None:
                 st.caption(f"**Synthesis note:** {result['llm_warning']}")
 
 
-user = ui_helpers.get_active_user()
-user_id = user.identifier if user else "default"
+user = ui_helpers.require_authenticated_user()
+user_id = user.identifier
 cfg = ui_helpers.get_runtime_api_config()
 
 st.session_state.setdefault("workspace_mode", "Chat assistant")

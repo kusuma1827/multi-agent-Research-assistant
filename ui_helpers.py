@@ -24,6 +24,7 @@ PROVIDER_MAP: dict[str, tuple[str, str]] = {
 }
 
 AUTH_METHOD_LABELS: dict[str, str] = {
+    "password": "Email & Password",
     "email_otp": "Gmail / Email OTP",
     "phone_otp": "Mobile Number OTP",
     "google_oidc": "Google Sign-In (OIDC)",
@@ -133,6 +134,15 @@ def ensure_active_user() -> auth.AuthUser | None:
     guest = auth.create_guest_user()
     st.session_state["auth_user"] = guest
     return guest
+
+
+def require_authenticated_user() -> auth.AuthUser:
+    """Guard protected pages so unauthenticated callers cannot render workspace content."""
+    user = get_active_user()
+    if user is None:
+        st.warning("Please sign in to access this page.", icon=":material/lock:")
+        st.stop()
+    return user
 
 
 def is_guest_user(user: auth.AuthUser | None) -> bool:

@@ -4,8 +4,8 @@ import streamlit as st
 import memory_store
 import ui_helpers
 
-user = ui_helpers.get_active_user()
-user_id = user.identifier if user else "default"
+user = ui_helpers.require_authenticated_user()
+user_id = user.identifier
 
 st.title("Research history", icon=":material/history:")
 st.caption("Persistent SQLite memory across sessions: inspect trends, compare reports, reload, or export.")

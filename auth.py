@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from email.message import EmailMessage
 import hashlib
 import hmac
+from pathlib import Path
 import re
 import secrets
 import smtplib
@@ -11,6 +12,7 @@ import uuid
 
 import requests
 
+import memory_store
 from tools import clean_api_key
 
 _MODULE_API_VERSION = 2
@@ -32,6 +34,7 @@ COUNTRY_CODES: dict[str, str] = {
 OTP_TTL_SECONDS = 300
 OTP_RESEND_COOLDOWN_SECONDS = 30
 OTP_MAX_ATTEMPTS = 5
+PBKDF2_ITERATIONS = 200_000
 
 
 @dataclass
@@ -198,15 +201,116 @@ def _is_demo_forced(secrets_obj: Mapping | None = None, env: Mapping[str, str] |
 
 
 def is_guest_login_allowed(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return True unless ALLOW_GUEST_LOGIN is explicitly set to false."""
+    """Return True only when ALLOW_GUEST_LOGIN explicitly enables guest preview access."""
     flag = read_secret_value("ALLOW_GUEST_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
-    return flag not in {"0", "false", "no", "off"}
+    return flag in {"1", "true", "yes", "on"}
 
 
 def is_login_required(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return True only when REQUIRE_LOGIN explicitly forces a sign-in gate before workspace access."""
+    """Return True by default unless REQUIRE_LOGIN explicitly disables the sign-in gate."""
     flag = read_secret_value("REQUIRE_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
-    return flag in {"1", "true", "yes", "on"}
+    if not flag:
+        return True
+    return flag not in {"0", "false", "no", "off"}
+
+
+def validate_password(password: str | None) -> tuple[bool, str]:
+    """Validate account password strength and length."""
+    pwd = str(password or "")
+    if not pwd.strip():
+        return False, "Please enter a password."
+    if len(pwd) < 8:
+        return False, "Password must be at least 8 characters long."
+    if len(pwd) > 128:
+        return False, "Password must be 128 characters or fewer."
+    return True, ""
+
+
+def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
+    """Compute a salted PBKDF2-HMAC-SHA256 digest and return (password_hash, salt)."""
+    use_salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        use_salt.encode("utf-8"),
+        PBKDF2_ITERATIONS,
+    ).hex()
+    return digest, use_salt
+
+
+def verify_password(password: str, expected_hash: str, salt: str) -> bool:
+    """Verify a plaintext password against a stored PBKDF2 digest in constant time."""
+    if not password or not expected_hash or not salt:
+        return False
+    computed, _ = hash_password(password, salt=salt)
+    return hmac.compare_digest(computed, expected_hash)
+
+
+def register_password_account(
+    email: str | None,
+    password: str | None,
+    display_name: str | None = None,
+    db_path: Path | str | None = None,
+) -> AuthUser:
+    """Create a new password-protected user account and return the signed-in AuthUser."""
+    ok_email, norm_email, email_err = validate_email(email)
+    if not ok_email:
+        raise ValueError(email_err)
+    ok_pwd, pwd_err = validate_password(password)
+    if not ok_pwd:
+        raise ValueError(pwd_err)
+
+    pwd_hash, salt = hash_password(str(password))
+    clean_name = " ".join(str(display_name or "").split()).strip() or norm_email.split("@")[0]
+    created = memory_store.create_user(
+        email=norm_email,
+        display_name=clean_name,
+        password_hash=pwd_hash,
+        password_salt=salt,
+        db_path=db_path,
+    )
+    return AuthUser(
+        identifier=created["email"],
+        display_name=created["display_name"],
+        method="password",
+        email=created["email"],
+    )
+
+
+def authenticate_password_account(
+    email: str | None,
+    password: str | None,
+    db_path: Path | str | None = None,
+) -> tuple[AuthUser | None, str]:
+    """Authenticate an existing email/password account and return (AuthUser, error_message)."""
+    ok_email, norm_email, email_err = validate_email(email)
+    if not ok_email:
+        return None, email_err
+    if not str(password or ""):
+        return None, "Please enter your password."
+
+    record = memory_store.get_user_by_email(norm_email, db_path=db_path)
+    if record is None or not verify_password(
+        str(password),
+        str(record.get("password_hash") or ""),
+        str(record.get("password_salt") or ""),
+    ):
+        return None, "Invalid email or password."
+
+    try:
+        memory_store.update_user_last_login(norm_email, db_path=db_path)
+    except Exception:
+        pass
+
+    return (
+        AuthUser(
+            identifier=record["email"],
+            display_name=str(record.get("display_name") or norm_email.split("@")[0]),
+            method="password",
+            email=record["email"],
+        ),
+        "",
+    )
 
 
 def get_public_rate_limit_per_hour(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> int:

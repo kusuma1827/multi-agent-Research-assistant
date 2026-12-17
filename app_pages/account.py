@@ -10,7 +10,7 @@ import ui_helpers
 st.title("Account & setup", icon=":material/manage_accounts:")
 st.caption("View your active session identity, OTP delivery backends, and API configuration.")
 
-user = ui_helpers.get_active_user()
+user = ui_helpers.require_authenticated_user()
 secrets_obj = ui_helpers.get_secrets_obj()
 capabilities = auth.get_delivery_capabilities(secrets_obj=secrets_obj, env=os.environ)
 
@@ -77,7 +77,8 @@ with st.expander("How to configure live Gmail OTP, SMS OTP, Google Sign-In, and 
         'GEMINI_API_KEY = "AIza..."\n'
         'TAVILY_API_KEY = "tvly-..."\n\n'
         "# --- Public Website Controls & Persistent Postgres ---\n"
-        'REQUIRE_LOGIN = "false"\n'
+        'REQUIRE_LOGIN = "true"\n'
+        'ALLOW_GUEST_LOGIN = "false"\n'
         'PUBLIC_RATE_LIMIT_PER_HOUR = "20"\n'
         'DATABASE_URL = "postgresql://user:pass@host:5432/dbname"\n\n'
         "# --- Gmail SMTP OTP ---\n"

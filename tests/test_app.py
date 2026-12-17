@@ -429,6 +429,7 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch, tmp_path):
     assert not at.exception
     assert any("Sign in to your workspace" in s.value for s in at.subheader)
 
+    at.segmented_control(key="login_method_selector").set_value("Gmail / Email OTP").run()
     at.text_input(key="login_email_input").set_value("kusuma@gmail.com")
     at.text_input(key="login_email_name").set_value("Kusuma")
     at.form_submit_button[0].click().run()
@@ -462,7 +463,8 @@ def test_app_email_and_phone_otp_login_flows(monkeypatch, tmp_path):
 
 def test_public_open_chat_guest_isolation_and_followup_flow(monkeypatch, tmp_path):
     monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "public_chat.db")
-    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
+    monkeypatch.setenv("REQUIRE_LOGIN", "false")
+    monkeypatch.setenv("ALLOW_GUEST_LOGIN", "true")
 
     at_a = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     at_b = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
@@ -588,9 +590,12 @@ def test_app_multipage_workspace_history_architecture_account(monkeypatch, tmp_p
         patch("agents.validate_llm_key", return_value=(True, "Mistral AI API key is valid.")),
     ):
         at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
-        at.segmented_control(key="login_method_selector").set_value("Google & Guest").run()
-        at.text_input(key="login_guest_name").set_value("Kusuma")
-        at.button(key="login_guest_btn").click().run()
+        at.segmented_control(key="login_password_mode").set_value("Create account").run()
+        at.text_input(key="signup_name").set_value("Kusuma")
+        at.text_input(key="signup_email").set_value("kusuma@example.com")
+        at.text_input(key="signup_password").set_value("StrongPass123!")
+        at.text_input(key="signup_confirm_password").set_value("StrongPass123!")
+        at.form_submit_button[0].click().run()
         assert not at.exception
 
         at.sidebar.text_input(key="llm_key_mistral").set_value(' "mistral-override" ')
@@ -760,7 +765,8 @@ def test_followup_qa_and_chat_thread_persistence(monkeypatch, tmp_path):
 
 def test_history_delete_last_report_sidebar_new_chat_and_oidc_guest_upgrade(monkeypatch, tmp_path):
     monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "delete_nav.db")
-    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
+    monkeypatch.setenv("REQUIRE_LOGIN", "false")
+    monkeypatch.setenv("ALLOW_GUEST_LOGIN", "true")
 
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     guest_id = at.session_state["auth_user"].identifier
@@ -800,5 +806,81 @@ def test_history_delete_last_report_sidebar_new_chat_and_oidc_guest_upgrade(monk
     assert not at.exception
     assert at.session_state["auth_user"].method == "google_oidc"
     assert at.session_state["auth_user"].identifier == "kusuma@gmail.com"
+
+
+def test_mandatory_login_gate_and_password_auth_flow(monkeypatch, tmp_path):
+    db_file = tmp_path / "mandatory_auth.db"
+    monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", db_file)
+    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
+    monkeypatch.delenv("ALLOW_GUEST_LOGIN", raising=False)
+
+    # 1. Default behavior: unauthenticated visitors see ONLY Login and cannot access workspace or guest mode
+    at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    assert not at.exception
+    assert any("Sign in to your workspace" in s.value for s in at.subheader)
+    assert "auth_user" not in at.session_state
+    assert len(at.chat_input) == 0
+    assert "Google & Guest" not in at.segmented_control(key="login_method_selector").options
+    assert "Google Sign-In" in at.segmented_control(key="login_method_selector").options
+
+    # Direct access to protected pages without authentication is blocked cleanly
+    for page_path in (
+        "app_pages/workspace.py",
+        "app_pages/history.py",
+        "app_pages/architecture.py",
+        "app_pages/account.py",
+    ):
+        direct = AppTest.from_file(str(PROJECT_ROOT / page_path), default_timeout=10).run()
+        assert not direct.exception
+        assert len(direct.chat_input) == 0
+        assert any("Please sign in" in w.value for w in direct.warning)
+
+    # 2. Create account validation (password mismatch)
+    at.segmented_control(key="login_password_mode").set_value("Create account").run()
+    at.text_input(key="signup_name").set_value("Kusuma")
+    at.text_input(key="signup_email").set_value("kusuma@example.com")
+    at.text_input(key="signup_password").set_value("StrongPass123!")
+    at.text_input(key="signup_confirm_password").set_value("DifferentPass!")
+    at.form_submit_button[0].click().run()
+    assert any("do not match" in e.value for e in at.error)
+    assert "auth_user" not in at.session_state
+
+    # 3. Successful account creation signs user into workspace and hashes password
+    at.text_input(key="signup_password").set_value("StrongPass123!")
+    at.text_input(key="signup_confirm_password").set_value("StrongPass123!")
+    at.form_submit_button[0].click().run()
+    assert not at.exception
+    assert at.session_state["auth_user"].identifier == "kusuma@example.com"
+    assert at.session_state["auth_user"].method == "password"
+    assert at.chat_input(key="chat_prompt_input")
+
+    stored_user = memory_store.get_user_by_email("kusuma@example.com", db_path=db_file)
+    assert stored_user is not None
+    assert stored_user["password_hash"] != "StrongPass123!"
+
+    # 4. Duplicate registration with same email fails
+    with pytest.raises(ValueError, match="already exists"):
+        auth.register_password_account("kusuma@example.com", "AnotherPass123!", db_path=db_file)
+
+    # 5. Sign out locks workspace again
+    at.sidebar.button(key="sidebar_sign_out_btn").click().run()
+    assert not at.exception
+    assert "auth_user" not in at.session_state
+    assert any("Sign in to your workspace" in s.value for s in at.subheader)
+
+    # 6. Wrong password is rejected; correct password unlocks workspace
+    at.text_input(key="login_pwd_email").set_value("kusuma@example.com")
+    at.text_input(key="login_pwd_password").set_value("WrongPass999!")
+    at.form_submit_button[0].click().run()
+    assert any("Invalid email or password" in e.value for e in at.error)
+    assert "auth_user" not in at.session_state
+
+    at.text_input(key="login_pwd_email").set_value("kusuma@example.com")
+    at.text_input(key="login_pwd_password").set_value("StrongPass123!")
+    at.form_submit_button[0].click().run()
+    assert not at.exception
+    assert at.session_state["auth_user"].identifier == "kusuma@example.com"
+    assert at.chat_input(key="chat_prompt_input")
+
 
 

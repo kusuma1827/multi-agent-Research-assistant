@@ -77,7 +77,7 @@ if active_user is None:
                 "app_pages/login.py",
                 title="Sign in",
                 icon=":material/lock:",
-                help="Sign in using Gmail/Email OTP, mobile number OTP, Google Sign-In, or guest access.",
+                help="Sign in with Email & Password, Gmail/Email OTP, Mobile Number OTP, or Google Sign-In.",
             )
         ],
         position="hidden",

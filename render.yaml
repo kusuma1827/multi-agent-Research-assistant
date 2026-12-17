@@ -6,6 +6,8 @@ services:
     healthCheckPath: /_stcore/health
     envVars:
       - key: REQUIRE_LOGIN
+        value: "true"
+      - key: ALLOW_GUEST_LOGIN
         value: "false"
       - key: PUBLIC_RATE_LIMIT_PER_HOUR
         value: "20"

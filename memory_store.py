@@ -106,6 +106,18 @@ def _ensure_schema(db: _DbHandle) -> None:
         )
         """
     )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            email TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            password_salt TEXT NOT NULL,
+            created_ts REAL NOT NULL,
+            last_login_ts REAL NOT NULL
+        )
+        """
+    )
     db.commit()
 
 
@@ -527,6 +539,70 @@ def clear_chat_threads(user_id: str | None = None, db_path: Path | str | None = 
             conn.execute("DELETE FROM chat_threads WHERE user_id = ?", (str(user_id),))
         else:
             conn.execute("DELETE FROM chat_threads")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_user_by_email(email: str, db_path: Path | str | None = None) -> dict | None:
+    """Fetch a registered user record by normalized email address."""
+    norm = str(email or "").strip().lower()
+    if not norm:
+        return None
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT email, display_name, password_hash, password_salt, created_ts, last_login_ts "
+            "FROM users WHERE email = ?",
+            (norm,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def create_user(
+    email: str,
+    display_name: str,
+    password_hash: str,
+    password_salt: str,
+    db_path: Path | str | None = None,
+) -> dict:
+    """Persist a new registered user account; raise ValueError if the email already exists."""
+    norm = str(email or "").strip().lower()
+    clean_name = " ".join(str(display_name or "").split()).strip()[:80] or norm.split("@")[0]
+    now = time.time()
+    conn = _connect(db_path)
+    try:
+        existing = conn.execute("SELECT email FROM users WHERE email = ?", (norm,)).fetchone()
+        if existing is not None:
+            raise ValueError("An account with this email already exists. Please sign in instead.")
+        conn.execute(
+            """
+            INSERT INTO users (email, display_name, password_hash, password_salt, created_ts, last_login_ts)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (norm, clean_name, password_hash, password_salt, now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "email": norm,
+        "display_name": clean_name,
+        "created_ts": now,
+        "last_login_ts": now,
+    }
+
+
+def update_user_last_login(email: str, db_path: Path | str | None = None) -> None:
+    """Update last_login_ts for a registered user."""
+    norm = str(email or "").strip().lower()
+    if not norm:
+        return
+    conn = _connect(db_path)
+    try:
+        conn.execute("UPDATE users SET last_login_ts = ? WHERE email = ?", (time.time(), norm))
         conn.commit()
     finally:
         conn.close()

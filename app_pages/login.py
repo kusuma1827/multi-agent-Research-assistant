@@ -23,17 +23,23 @@ with center_col:
     with st.container(border=True):
         st.subheader("Sign in to your workspace", icon=":material/lock:")
         st.caption(
-            "Authenticate with Gmail or email OTP, mobile number OTP, Google Sign-In, or guest access."
+            "Sign in or create an account to access the AI Research Assistant. Without signing in, workspace tools and history remain locked."
         )
 
+        auth_options = [
+            "Email & Password",
+            "Gmail / Email OTP",
+            "Mobile Number OTP",
+            "Google & Guest" if guest_allowed else "Google Sign-In",
+        ]
         auth_tab = st.segmented_control(
             "Choose sign-in method",
-            ["Gmail / Email OTP", "Mobile Number OTP", "Google & Guest"],
-            default="Gmail / Email OTP",
+            auth_options,
+            default="Email & Password",
             key="login_method_selector",
             width="stretch",
         )
-        active_tab = auth_tab or "Gmail / Email OTP"
+        active_tab = auth_tab or "Email & Password"
 
         challenge = st.session_state.get("otp_challenge")
         if challenge is not None and not isinstance(challenge, auth.OtpChallenge):
@@ -55,7 +61,105 @@ with center_col:
             else:
                 challenge = None
 
-        if active_tab == "Gmail / Email OTP":
+        if active_tab == "Email & Password":
+            pwd_mode = st.segmented_control(
+                "Account action",
+                ["Sign in", "Create account"],
+                default="Sign in",
+                key="login_password_mode",
+                label_visibility="collapsed",
+                width="stretch",
+            )
+            active_pwd_mode = pwd_mode or "Sign in"
+
+            if active_pwd_mode == "Sign in":
+                with st.form("password_login_form", border=False):
+                    login_email = st.text_input(
+                        "Email address",
+                        type="email",
+                        placeholder="you@example.com",
+                        key="login_pwd_email",
+                    )
+                    login_password = st.text_input(
+                        "Password",
+                        type="password",
+                        placeholder="Enter your password",
+                        key="login_pwd_password",
+                    )
+                    pwd_login_clicked = st.form_submit_button(
+                        "Sign in",
+                        type="primary",
+                        icon=":material/login:",
+                        width="stretch",
+                    )
+
+                if pwd_login_clicked:
+                    auth_user, err = auth.authenticate_password_account(login_email, login_password)
+                    if auth_user is None:
+                        st.error(err)
+                    else:
+                        st.session_state["auth_user"] = auth_user
+                        st.session_state.pop("otp_challenge", None)
+                        st.session_state.pop("pending_display_name", None)
+                        st.session_state.pop("research_history_loaded_for", None)
+                        st.session_state.pop("chat_threads", None)
+                        st.session_state.pop("active_thread_id", None)
+                        st.session_state["_redirect_to_workspace"] = True
+                        st.rerun()
+            else:
+                with st.form("password_signup_form", border=False):
+                    signup_name = st.text_input(
+                        "Full name",
+                        placeholder="Your name",
+                        key="signup_name",
+                    )
+                    signup_email = st.text_input(
+                        "Email address",
+                        type="email",
+                        placeholder="you@example.com",
+                        key="signup_email",
+                    )
+                    signup_password = st.text_input(
+                        "Create password",
+                        type="password",
+                        placeholder="At least 8 characters",
+                        key="signup_password",
+                    )
+                    signup_confirm = st.text_input(
+                        "Confirm password",
+                        type="password",
+                        placeholder="Re-enter your password",
+                        key="signup_confirm_password",
+                    )
+                    signup_clicked = st.form_submit_button(
+                        "Create account & sign in",
+                        type="primary",
+                        icon=":material/person_add:",
+                        width="stretch",
+                    )
+
+                if signup_clicked:
+                    if signup_password != signup_confirm:
+                        st.error("Passwords do not match. Please enter the same password twice.")
+                    else:
+                        try:
+                            new_user = auth.register_password_account(
+                                email=signup_email,
+                                password=signup_password,
+                                display_name=signup_name,
+                            )
+                            st.session_state["auth_user"] = new_user
+                            st.session_state.pop("otp_challenge", None)
+                            st.session_state.pop("pending_display_name", None)
+                            st.session_state.pop("research_history_loaded_for", None)
+                            st.session_state.pop("chat_threads", None)
+                            st.session_state.pop("active_thread_id", None)
+                            st.session_state["_redirect_to_workspace"] = True
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
+
+        elif active_tab == "Gmail / Email OTP":
             st.badge(
                 f"Delivery: {capabilities['email']}",
                 icon=":material/mail:",
