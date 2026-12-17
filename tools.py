@@ -20,6 +20,8 @@ from tavily.errors import (
 
 load_dotenv()
 
+_MODULE_API_VERSION = 2
+
 _PLACEHOLDER_KEYS = {
     "",
     "configured",

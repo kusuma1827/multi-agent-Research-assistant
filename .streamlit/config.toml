@@ -15,7 +15,7 @@ codeFontSize = "13px"
 headingFontSizes = ["30px", "22px", "18px", "16px", "14px", "12px"]
 headingFontWeights = [700, 600, 600, 600, 500, 500]
 linkUnderline = false
-paddingTop = "1rem"
+paddingTop = "2rem"
 paddingBottom = "3rem"
 
 [theme.light]

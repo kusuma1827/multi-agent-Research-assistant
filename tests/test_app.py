@@ -550,3 +550,62 @@ def test_app_multipage_workspace_history_architecture_account(monkeypatch, tmp_p
         at.switch_page("app_pages/account.py").run()
         assert not at.exception
         assert len(at.table) == 2
+
+
+def test_reload_safe_auth_user_and_workspace_legacy_pipeline_signature(monkeypatch, tmp_path):
+    import importlib
+
+    import ui_helpers
+
+    monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", tmp_path / "reload.db")
+    legacy_calls = []
+
+    def legacy_pipeline(topic, provider=None, llm_api_key=None, tavily_api_key=None):
+        legacy_calls.append(topic)
+        return {
+            "topic": topic,
+            "search_results": "Results",
+            "scraped_content": "Scraped",
+            "report": "Legacy OK",
+            "feedback": "Score: 8/10",
+            "sources": [],
+            "source_count": 0,
+            "scraped_count": 0,
+            "critic_score": "8/10",
+            "provider_used": "Mistral AI",
+            "search_backend": "Tavily Search",
+            "duration_seconds": 0.5,
+        }
+
+    # Verify AuthUser survives auth reload without losing session login
+    stale_user = auth.AuthUser(
+        identifier="kusuma@gmail.com",
+        display_name="Kusuma",
+        method="email_otp",
+        email="kusuma@gmail.com",
+    )
+    importlib.reload(auth)
+    assert not isinstance(stale_user, auth.AuthUser)
+
+    # Simulate a legacy Streamlit Cloud run_pipeline module (missing include_arxiv)
+    # and confirm workspace filtering still calls it without TypeError
+    with patch("run_pipeline.run_research_pipeline", legacy_pipeline):
+        at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10)
+        at.session_state["auth_user"] = stale_user
+        at.run()
+        assert not at.exception
+        assert at.button(key="generate_report_btn")
+
+        at.text_input(key="research_topic").set_value("TCP")
+        at.button(key="generate_report_btn").click().run()
+
+    assert not at.exception
+    assert legacy_calls == ["TCP"]
+    assert any("Legacy OK" in m.value for m in at.markdown)
+
+    # Also verify app._sync_project_modules reloads modules from an older version (0)
+    run_pipeline._MODULE_API_VERSION = 0
+    at2 = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    assert not at2.exception
+    assert run_pipeline._MODULE_API_VERSION == 2
+

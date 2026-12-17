@@ -9,6 +9,8 @@ import agents
 import auth
 import tools
 
+_MODULE_API_VERSION = 2
+
 PROVIDER_MAP: dict[str, tuple[str, str]] = {
     "Mistral AI": ("mistral", "MISTRAL_API_KEY"),
     "Groq (Free Tier)": ("groq", "GROQ_API_KEY"),
@@ -93,6 +95,18 @@ def get_active_user() -> auth.AuthUser | None:
     user = st.session_state.get("auth_user")
     if isinstance(user, auth.AuthUser):
         return user
+    if user is not None and all(hasattr(user, attr) for attr in ("identifier", "display_name", "method")):
+        rehydrated = auth.AuthUser(
+            identifier=str(user.identifier),
+            display_name=str(user.display_name),
+            method=str(user.method),
+            logged_in_at=float(getattr(user, "logged_in_at", 0.0) or 0.0),
+            email=str(getattr(user, "email", "") or ""),
+            phone=str(getattr(user, "phone", "") or ""),
+            picture=str(getattr(user, "picture", "") or ""),
+        )
+        st.session_state["auth_user"] = rehydrated
+        return rehydrated
     return None
 
 

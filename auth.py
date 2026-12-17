@@ -12,6 +12,8 @@ import requests
 
 from tools import clean_api_key
 
+_MODULE_API_VERSION = 2
+
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 
 COUNTRY_CODES: dict[str, str] = {

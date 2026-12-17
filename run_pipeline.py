@@ -39,6 +39,7 @@ _PROVIDER_LABELS = {
     "groq": "Groq",
     "gemini": "Google Gemini",
 }
+_MODULE_API_VERSION = 2
 
 _STOPWORDS = {
     "about", "above", "after", "again", "against", "among", "because", "before",

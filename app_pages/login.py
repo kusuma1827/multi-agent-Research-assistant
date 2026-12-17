@@ -36,8 +36,24 @@ with center_col:
         active_tab = auth_tab or "Gmail / Email OTP"
 
         challenge = st.session_state.get("otp_challenge")
-        if not isinstance(challenge, auth.OtpChallenge):
-            challenge = None
+        if challenge is not None and not isinstance(challenge, auth.OtpChallenge):
+            if all(hasattr(challenge, a) for a in ("channel", "destination", "code_hash", "salt", "expires_at", "created_at")):
+                challenge = auth.OtpChallenge(
+                    channel=challenge.channel,
+                    destination=challenge.destination,
+                    code_hash=challenge.code_hash,
+                    salt=challenge.salt,
+                    expires_at=challenge.expires_at,
+                    created_at=challenge.created_at,
+                    attempts=getattr(challenge, "attempts", 0),
+                    max_attempts=getattr(challenge, "max_attempts", auth.OTP_MAX_ATTEMPTS),
+                    delivery_mode=getattr(challenge, "delivery_mode", "preview"),
+                    delivery_note=getattr(challenge, "delivery_note", ""),
+                    preview_code=getattr(challenge, "preview_code", None),
+                )
+                st.session_state["otp_challenge"] = challenge
+            else:
+                challenge = None
 
         if active_tab == "Gmail / Email OTP":
             st.badge(

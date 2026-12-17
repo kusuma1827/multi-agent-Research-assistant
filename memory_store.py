@@ -5,6 +5,7 @@ import time
 import uuid
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "research_memory.db"
+_MODULE_API_VERSION = 2
 
 
 def _connect(db_path: Path | str | None = None) -> sqlite3.Connection:

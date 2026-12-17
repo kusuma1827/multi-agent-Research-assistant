@@ -14,6 +14,7 @@ from tools import clean_api_key, create_web_search_tool, web_scrape
 
 load_dotenv()
 parser = StrOutputParser()
+_MODULE_API_VERSION = 2
 
 _GROQ_PREFERRED = (
     "llama-3.3-70b-versatile",

@@ -1,4 +1,5 @@
 from datetime import datetime
+import inspect
 import json
 import re
 
@@ -114,16 +115,23 @@ if generate_clicked:
                     else:
                         status.update(label=msg, state="running", expanded=True)
 
+                pipeline_kwargs = {
+                    "provider": cfg["provider_code"],
+                    "llm_api_key": cfg["effective_llm_key"],
+                    "tavily_api_key": cfg["effective_tavily_key"],
+                    "fallback_llm_keys": cfg["fallback_llm_keys"],
+                    "depth": selected_depth,
+                    "max_sources": int(max_sources),
+                    "include_arxiv": bool(include_arxiv),
+                    "progress_callback": _on_progress,
+                }
+                supported_params = inspect.signature(run_pipeline.run_research_pipeline).parameters
+                if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in supported_params.values()):
+                    pipeline_kwargs = {k: v for k, v in pipeline_kwargs.items() if k in supported_params}
+
                 result = run_pipeline.run_research_pipeline(
                     topic.strip(),
-                    provider=cfg["provider_code"],
-                    llm_api_key=cfg["effective_llm_key"],
-                    tavily_api_key=cfg["effective_tavily_key"],
-                    fallback_llm_keys=cfg["fallback_llm_keys"],
-                    depth=selected_depth,
-                    max_sources=int(max_sources),
-                    include_arxiv=bool(include_arxiv),
-                    progress_callback=_on_progress,
+                    **pipeline_kwargs,
                 )
                 status.update(
                     label=f"Research complete ({result.get('duration_seconds', 0)}s)",
