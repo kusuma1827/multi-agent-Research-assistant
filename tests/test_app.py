@@ -199,6 +199,15 @@ def test_sqlite_memory_store_save_list_related_delete(tmp_path):
     memory_store.delete_report(rid, db_path=db_file)
     assert memory_store.list_reports(user_id="kusuma@gmail.com", db_path=db_file) == []
 
+    # Verify persistent search bar history save/list/delete/clear
+    hist = memory_store.record_search_query("TCP congestion", user_id="kusuma@gmail.com", db_path=db_file)
+    hist = memory_store.record_search_query("Zero trust network", user_id="kusuma@gmail.com", db_path=db_file)
+    assert hist == ["Zero trust network", "TCP congestion"]
+    memory_store.delete_search_query("Zero trust network", user_id="kusuma@gmail.com", db_path=db_file)
+    assert memory_store.list_search_history(user_id="kusuma@gmail.com", db_path=db_file) == ["TCP congestion"]
+    memory_store.clear_search_history(user_id="kusuma@gmail.com", db_path=db_file)
+    assert memory_store.list_search_history(user_id="kusuma@gmail.com", db_path=db_file) == []
+
 
 def test_search_web_with_fallback_uses_keyless_when_tavily_key_rejected(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-bad-env-key")
@@ -538,6 +547,15 @@ def test_app_multipage_workspace_history_architecture_account(monkeypatch, tmp_p
         assert captured["include_arxiv"] is True
         assert os.environ["TAVILY_API_KEY"] == "tvly-env-key"
         assert any("Report body" in m.value for m in at.markdown)
+        assert not at.warning  # No noisy fallback warning banner above report
+        assert any("Report ready" in m.value for m in at.markdown)
+        assert "TCP IN COMPUTER NETWORK" in at.session_state["search_history"]
+        assert "TCP IN COMPUTER NETWORK" in at.selectbox(key="search_history_picker").options
+
+        # Selecting from saved search history populates the search bar
+        at.text_input(key="research_topic").set_value("")
+        at.selectbox(key="search_history_picker").select("TCP IN COMPUTER NETWORK").run()
+        assert at.text_input(key="research_topic").value == "TCP IN COMPUTER NETWORK"
 
         at.switch_page("app_pages/history.py").run()
         assert not at.exception

@@ -88,8 +88,10 @@ else:
     if st.session_state.get("research_history_loaded_for") != user_key:
         try:
             st.session_state["research_history"] = memory_store.list_reports(user_id=user_key, limit=30)
+            st.session_state["search_history"] = memory_store.list_search_history(user_id=user_key, limit=20)
         except Exception:
             st.session_state.setdefault("research_history", [])
+            st.session_state.setdefault("search_history", [])
         st.session_state["research_history_loaded_for"] = user_key
 
     ui_helpers.render_sidebar(active_user)

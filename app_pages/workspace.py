@@ -18,8 +18,22 @@ EXAMPLE_TOPICS = [
 
 
 def _apply_example_topic() -> None:
-    """Copy a clicked example pill into the research topic text input."""
+    """Copy a clicked example pill into the research topic search bar."""
     chosen = st.session_state.get("example_topic_pill")
+    if chosen:
+        st.session_state["research_topic"] = chosen
+
+
+def _apply_recent_search_pill() -> None:
+    """Copy a clicked recent search pill into the research topic search bar."""
+    chosen = st.session_state.get("recent_search_pill")
+    if chosen:
+        st.session_state["research_topic"] = chosen
+
+
+def _apply_history_picker() -> None:
+    """Populate the research topic search bar from the saved search history dropdown."""
+    chosen = st.session_state.get("search_history_picker")
     if chosen:
         st.session_state["research_topic"] = chosen
 
@@ -34,25 +48,68 @@ user = ui_helpers.get_active_user()
 user_id = user.identifier if user else "default"
 cfg = ui_helpers.get_runtime_api_config()
 
+try:
+    saved_searches = memory_store.list_search_history(user_id=user_id, limit=20)
+except Exception:
+    saved_searches = list(st.session_state.get("search_history", []))
+st.session_state["search_history"] = saved_searches
+
 st.title("AI research agent", icon=":material/science:")
 st.caption(
     "LangGraph multi-agent orchestration: Query Router → Parallel Search (Web + arXiv) → Concurrent Reader → Writer → Critic Rubric → Conditional Refinement."
 )
 
-st.pills(
-    "Example research topics",
-    EXAMPLE_TOPICS,
-    key="example_topic_pill",
-    on_change=_apply_example_topic,
-)
+search_col, hist_col, clear_col = st.columns([2.1, 1.3, 0.35], vertical_alignment="bottom")
+with search_col:
+    topic = st.text_input(
+        "Research topic",
+        type="search",
+        placeholder="Enter a research topic or pick from search history...",
+        key="research_topic",
+        persist_state="session",
+    )
+with hist_col:
+    st.selectbox(
+        "Search bar history",
+        options=saved_searches,
+        index=None,
+        placeholder="Saved search history..." if saved_searches else "No saved searches yet",
+        key="search_history_picker",
+        on_change=_apply_history_picker,
+    )
+with clear_col:
+    if st.button(
+        "",
+        icon=":material/delete:",
+        help="Clear saved search bar history",
+        key="clear_search_history_btn",
+        disabled=not saved_searches,
+        width="stretch",
+    ):
+        try:
+            memory_store.clear_search_history(user_id=user_id)
+        except Exception:
+            pass
+        st.session_state["search_history"] = []
+        st.session_state.pop("search_history_picker", None)
+        st.rerun()
 
-topic = st.text_input(
-    "Research topic",
-    placeholder="Enter a topic (for example, TCP in computer networks)",
-    key="research_topic",
-)
+if saved_searches:
+    st.pills(
+        "Recent searches",
+        saved_searches[:6],
+        key="recent_search_pill",
+        on_change=_apply_recent_search_pill,
+    )
+else:
+    st.pills(
+        "Example research topics",
+        EXAMPLE_TOPICS,
+        key="example_topic_pill",
+        on_change=_apply_example_topic,
+    )
 
-if topic.strip():
+if topic and topic.strip():
     try:
         related = memory_store.find_related_reports(topic.strip(), user_id=user_id, limit=2)
         if related:
@@ -61,8 +118,8 @@ if topic.strip():
     except Exception:
         pass
 
-ctrl_depth, ctrl_sources, ctrl_arxiv, ctrl_submit = st.columns(
-    [1.4, 0.85, 0.9, 1.05],
+ctrl_depth, ctrl_sources, ctrl_arxiv = st.columns(
+    [1.8, 0.9, 1.1],
     vertical_alignment="bottom",
 )
 with ctrl_depth:
@@ -89,7 +146,9 @@ with ctrl_arxiv:
         key="research_include_arxiv",
         help="Search arXiv preprints in parallel alongside web sources (auto-enabled for technical topics).",
     )
-with ctrl_submit:
+
+action_col, hint_col = st.columns([1.2, 2.6], vertical_alignment="center")
+with action_col:
     generate_clicked = st.button(
         "Generate report",
         type="primary",
@@ -97,16 +156,34 @@ with ctrl_submit:
         key="generate_report_btn",
         width="stretch",
     )
+with hint_col:
+    if saved_searches:
+        st.caption(
+            f":material/history: **{len(saved_searches)}** saved query(s) in your search bar history."
+        )
+    else:
+        st.caption("Your searches will be saved automatically in search bar history.")
 
 selected_depth = depth or "Standard"
+clean_topic = (topic or "").strip()
 
 if generate_clicked:
-    if not topic.strip():
+    if not clean_topic:
         st.warning("Please enter a research topic before generating a report.")
     else:
         try:
+            st.session_state["search_history"] = memory_store.record_search_query(
+                clean_topic,
+                user_id=user_id,
+                limit=20,
+            )
+        except Exception:
+            existing = [q for q in st.session_state.get("search_history", []) if q != clean_topic]
+            st.session_state["search_history"] = [clean_topic, *existing][:20]
+
+        try:
             with st.status("Running LangGraph multi-agent pipeline...", expanded=True) as status:
-                st.write(f"Starting research on **{topic.strip()}** ({selected_depth})...")
+                st.write(f"Starting research on **{clean_topic}** ({selected_depth})...")
 
                 def _on_progress(stage: str, msg: str) -> None:
                     st.write(f"• {msg}")
@@ -130,13 +207,38 @@ if generate_clicked:
                     pipeline_kwargs = {k: v for k, v in pipeline_kwargs.items() if k in supported_params}
 
                 result = run_pipeline.run_research_pipeline(
-                    topic.strip(),
+                    clean_topic,
                     **pipeline_kwargs,
                 )
                 status.update(
                     label=f"Research complete ({result.get('duration_seconds', 0)}s)",
                     state="complete",
                     expanded=False,
+                )
+
+            if result.get("search_warning") and cfg["effective_tavily_key"]:
+                ui_helpers.record_key_health(
+                    "tavily",
+                    cfg["effective_tavily_key"],
+                    False,
+                    str(result["search_warning"]),
+                )
+            elif cfg["effective_tavily_key"] and "Tavily Search" in str(result.get("search_backend", "")):
+                ui_helpers.record_key_health("tavily", cfg["effective_tavily_key"], True, "Tavily Search active.")
+
+            if result.get("llm_warning") and cfg["effective_llm_key"]:
+                ui_helpers.record_key_health(
+                    cfg["provider_code"],
+                    cfg["effective_llm_key"],
+                    False,
+                    str(result["llm_warning"]),
+                )
+            elif cfg["effective_llm_key"] and "Extractive" not in str(result.get("provider_used", "")):
+                ui_helpers.record_key_health(
+                    cfg["provider_code"],
+                    cfg["effective_llm_key"],
+                    True,
+                    f"{result.get('provider_used', 'LLM')} active.",
                 )
 
             result["created_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -151,16 +253,26 @@ if generate_clicked:
             history = list(st.session_state.get("research_history", []))
             history.insert(0, result)
             st.session_state["research_history"] = history[:30]
+            st.rerun()
         except Exception as exc:
             st.error(f"Pipeline error: {exc}", title="Research failed")
 
 latest = st.session_state.get("latest_result")
 if isinstance(latest, dict):
-    if latest.get("search_warning"):
-        st.warning(latest["search_warning"], title="Search fallback active")
+    search_backend = str(latest.get("search_backend") or "Web Search")
+    provider_used = str(latest.get("provider_used") or "Synthesis Engine")
+    st.markdown(
+        f":green-badge[:material/check_circle: Report ready] "
+        f":blue-badge[:material/travel_explore: Search: {search_backend}] "
+        f":violet-badge[:material/psychology: Engine: {provider_used}]"
+    )
 
-    if latest.get("llm_warning"):
-        st.info(latest["llm_warning"], icon=":material/info:", title="Synthesis engine notice")
+    if latest.get("search_warning") or latest.get("llm_warning"):
+        with st.expander("API & mode diagnostics", icon=":material/info:", expanded=False):
+            if latest.get("search_warning"):
+                st.caption(f"**Search note:** {latest['search_warning']}")
+            if latest.get("llm_warning"):
+                st.caption(f"**Synthesis note:** {latest['llm_warning']}")
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Sources found", str(latest.get("source_count", 0)), border=True, height="stretch")
@@ -212,8 +324,6 @@ if isinstance(latest, dict):
         )
         st.caption(
             f"Domain: **{latest.get('domain', 'General')}** · "
-            f"Engine: **{latest.get('provider_used', 'N/A')}** · "
-            f"Search: **{latest.get('search_backend', 'N/A')}** · "
             f"{word_count} words (~{read_mins} min read)"
         )
 

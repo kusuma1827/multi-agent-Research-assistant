@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from datetime import datetime
+import hashlib
 import os
 
 import pandas as pd
@@ -164,6 +165,30 @@ def get_runtime_api_config() -> dict:
     }
 
 
+def _key_fingerprint(key: str) -> str:
+    """Return a short non-secret digest to track verification state per key value."""
+    if not key:
+        return ""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def record_key_health(kind: str, key: str, ok: bool, message: str) -> None:
+    """Store the observed verification or runtime status of a key in session state."""
+    if not key:
+        return
+    health = dict(st.session_state.get("key_health") or {})
+    health[f"{kind}:{_key_fingerprint(key)}"] = {"ok": ok, "message": message}
+    st.session_state["key_health"] = health
+
+
+def get_key_health(kind: str, key: str) -> dict | None:
+    """Return previously recorded health status for the exact key, if any."""
+    if not key:
+        return None
+    health = st.session_state.get("key_health") or {}
+    return health.get(f"{kind}:{_key_fingerprint(key)}")
+
+
 def render_sidebar(user: auth.AuthUser) -> None:
     """Render shared signed-in user summary and API configuration controls."""
     with st.sidebar:
@@ -214,23 +239,36 @@ def render_sidebar(user: auth.AuthUser) -> None:
         cfg = get_runtime_api_config()
         effective_llm_key = cfg["effective_llm_key"]
         effective_tavily_key = cfg["effective_tavily_key"]
+        llm_health = get_key_health(provider_code, effective_llm_key)
+        tavily_health = get_key_health("tavily", effective_tavily_key)
 
         with status_slot:
-            if effective_tavily_key and effective_llm_key:
-                if cfg["typed_llm_key"] or cfg["typed_tavily_key"]:
-                    st.success("API keys ready.")
+            if (llm_health and not llm_health["ok"]) or (tavily_health and not tavily_health["ok"]):
+                notes = []
+                if tavily_health and not tavily_health["ok"]:
+                    notes.append("Tavily key inactive — public search (DuckDuckGo + Wikipedia + arXiv) active")
+                if llm_health and not llm_health["ok"]:
+                    notes.append(f"{selected_label} unavailable — Extractive NLP active")
+                st.info(" · ".join(notes), icon=":material/info:")
+            elif effective_tavily_key and effective_llm_key:
+                if (llm_health and llm_health["ok"]) and (tavily_health and tavily_health["ok"]):
+                    st.success("API keys verified & active.")
+                elif cfg["typed_llm_key"] or cfg["typed_tavily_key"]:
+                    st.info("Custom keys entered. Click **Test API keys** to verify.", icon=":material/key:")
                 else:
-                    st.success("API keys loaded from environment/secrets.")
+                    st.info(
+                        "Keys loaded from environment/secrets. Built-in public search & Extractive NLP run automatically if keys have no quota.",
+                        icon=":material/info:",
+                    )
             elif effective_tavily_key:
-                st.info("Tavily key loaded. Enter an LLM key or run in live search fallback mode.")
+                st.info("Tavily key loaded. Enter an LLM key or run with built-in Extractive NLP.")
             elif effective_llm_key:
                 st.info(
-                    f"{selected_label} key loaded. Enter a Tavily key or run with fallback public web search."
+                    f"{selected_label} key loaded. Public web search + arXiv works without a Tavily key."
                 )
             else:
                 st.info(
-                    "Enter your API keys below (or configure them in Streamlit Secrets). "
-                    "Fallback public web search is available without a Tavily key."
+                    "Zero-key mode active (DuckDuckGo + Wikipedia + arXiv + Extractive NLP). Add optional API keys below."
                 )
 
         if provider_code == "mistral":
@@ -246,6 +284,8 @@ def render_sidebar(user: auth.AuthUser) -> None:
         ):
             tavily_ok, tavily_msg = tools.validate_tavily_key(effective_tavily_key)
             llm_ok, llm_msg = agents.validate_llm_key(provider_code, effective_llm_key)
+            record_key_health("tavily", effective_tavily_key, tavily_ok, tavily_msg)
+            record_key_health(provider_code, effective_llm_key, llm_ok, llm_msg)
             if tavily_ok:
                 st.success(tavily_msg)
             else:

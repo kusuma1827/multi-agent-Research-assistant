@@ -43,6 +43,17 @@ def _connect(db_path: Path | str | None = None) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS search_history (
+            user_id TEXT NOT NULL,
+            query TEXT NOT NULL,
+            last_searched_at REAL NOT NULL,
+            hit_count INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (user_id, query)
+        )
+        """
+    )
     conn.commit()
     return conn
 
@@ -192,6 +203,106 @@ def clear_reports(user_id: str | None = None, db_path: Path | str | None = None)
             conn.execute("DELETE FROM research_reports WHERE user_id = ?", (str(user_id),))
         else:
             conn.execute("DELETE FROM research_reports")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def record_search_query(
+    query: str,
+    user_id: str = "default",
+    limit: int = 20,
+    db_path: Path | str | None = None,
+) -> list[str]:
+    """Persist a search bar query for the user and return updated recent queries."""
+    cleaned = " ".join(str(query or "").split()).strip()
+    if not cleaned:
+        return list_search_history(user_id=user_id, limit=limit, db_path=db_path)
+
+    now = time.time()
+    uid = str(user_id or "default")
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO search_history (user_id, query, last_searched_at, hit_count)
+            VALUES (?, ?, ?, 1)
+            ON CONFLICT(user_id, query) DO UPDATE SET
+                last_searched_at = excluded.last_searched_at,
+                hit_count = search_history.hit_count + 1
+            """,
+            (uid, cleaned, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return list_search_history(user_id=uid, limit=limit, db_path=db_path)
+
+
+def list_search_history(
+    user_id: str = "default",
+    limit: int = 20,
+    db_path: Path | str | None = None,
+) -> list[str]:
+    """Return unique saved search bar queries ordered newest-first."""
+    uid = str(user_id or "default")
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT query FROM search_history WHERE user_id = ? ORDER BY last_searched_at DESC LIMIT ?",
+            (uid, int(limit)),
+        ).fetchall()
+        queries = [str(r["query"]) for r in rows if r["query"]]
+        if queries:
+            return queries
+
+        # Backfill seamlessly from prior reports if search_history is empty
+        report_rows = conn.execute(
+            "SELECT topic FROM research_reports WHERE user_id = ? ORDER BY created_ts DESC LIMIT ?",
+            (uid, int(limit)),
+        ).fetchall()
+        seen: set[str] = set()
+        for r in report_rows:
+            t = " ".join(str(r["topic"] or "").split()).strip()
+            if t and t not in seen:
+                seen.add(t)
+                queries.append(t)
+        return queries
+    finally:
+        conn.close()
+
+
+def delete_search_query(
+    query: str,
+    user_id: str = "default",
+    db_path: Path | str | None = None,
+) -> None:
+    """Remove a single query from the user's search bar history."""
+    cleaned = " ".join(str(query or "").split()).strip()
+    if not cleaned:
+        return
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            "DELETE FROM search_history WHERE user_id = ? AND query = ?",
+            (str(user_id or "default"), cleaned),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def clear_search_history(
+    user_id: str = "default",
+    db_path: Path | str | None = None,
+) -> None:
+    """Clear all saved search bar queries for the user."""
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            "DELETE FROM search_history WHERE user_id = ?",
+            (str(user_id or "default"),),
+        )
         conn.commit()
     finally:
         conn.close()
