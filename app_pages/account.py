@@ -92,9 +92,11 @@ with st.expander("How to configure live Gmail OTP, SMS OTP, Google Sign-In, and 
         "# --- Twilio SMS OTP ---\n"
         'TWILIO_ACCOUNT_SID = "AC..."\n'
         'TWILIO_AUTH_TOKEN = "..."\n'
-        'TWILIO_FROM_NUMBER = "+1..."\n\n'
-        "# --- Or Fast2SMS (India) / Webhook ---\n"
+        'TWILIO_FROM_NUMBER = "+1..."\n'
+        '# TWILIO_MESSAGING_SERVICE_SID = "MG..."\n\n'
+        "# --- Or Fast2SMS (India) / Textbelt / Webhook ---\n"
         'FAST2SMS_API_KEY = "..."\n'
+        'TEXTBELT_API_KEY = "..."\n'
         'SMS_WEBHOOK_URL = "https://your-sms-gateway.example/send"\n\n'
         "# --- Optional Google Sign-In (OIDC) ---\n"
         "[auth]\n"

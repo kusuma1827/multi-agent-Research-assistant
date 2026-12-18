@@ -160,11 +160,27 @@ with center_col:
                             st.error(str(exc))
 
         elif active_tab == "Gmail / Email OTP":
+            email_ready = capabilities["email"] not in ("Not Configured", "Demo Preview OTP")
             st.badge(
                 f"Delivery: {capabilities['email']}",
                 icon=":material/mail:",
-                color="blue" if capabilities["email"] != "Demo Preview OTP" else "orange",
+                color="green" if email_ready else ("orange" if capabilities["email"] == "Demo Preview OTP" else "red"),
             )
+            if capabilities["email"] == "Not Configured":
+                st.warning(
+                    "Live email delivery is not configured yet. Add Gmail SMTP (`SMTP_USER` + 16-char Google App Password `SMTP_PASSWORD`) "
+                    "or `RESEND_API_KEY` in Streamlit Secrets / `.env` so OTPs arrive in Gmail inboxes.",
+                    icon=":material/mail_lock:",
+                    title="Email OTP delivery not configured",
+                )
+                with st.expander("How to enable real Gmail OTP delivery (free)", icon=":material/key:"):
+                    st.code(
+                        'SMTP_HOST = "smtp.gmail.com"\n'
+                        'SMTP_PORT = "587"\n'
+                        'SMTP_USER = "your_gmail@gmail.com"\n'
+                        'SMTP_PASSWORD = "xxxx xxxx xxxx xxxx"  # 16-char Google App Password',
+                        language="toml",
+                    )
 
             email_challenge = challenge if (challenge and challenge.channel == "email") else None
 
@@ -285,11 +301,31 @@ with center_col:
                         st.rerun()
 
         elif active_tab == "Mobile Number OTP":
+            sms_ready = capabilities["sms"] not in ("Not Configured", "Demo Preview OTP")
             st.badge(
                 f"SMS delivery: {capabilities['sms']}",
                 icon=":material/sms:",
-                color="blue" if capabilities["sms"] != "Demo Preview OTP" else "orange",
+                color="green" if sms_ready else ("orange" if capabilities["sms"] == "Demo Preview OTP" else "red"),
             )
+            if capabilities["sms"] == "Not Configured":
+                st.warning(
+                    "Live SMS delivery is not configured yet. Add Twilio (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`), "
+                    "`FAST2SMS_API_KEY`, `TEXTBELT_API_KEY`, or `SMS_WEBHOOK_URL` in Streamlit Secrets / `.env` so OTP SMS reaches mobile numbers.",
+                    icon=":material/sms_failed:",
+                    title="SMS OTP delivery not configured",
+                )
+                with st.expander("How to enable real mobile SMS OTP delivery", icon=":material/key:"):
+                    st.code(
+                        "# Option 1: Twilio (global SMS)\n"
+                        'TWILIO_ACCOUNT_SID = "AC..."\n'
+                        'TWILIO_AUTH_TOKEN = "..."\n'
+                        'TWILIO_FROM_NUMBER = "+1..."\n\n'
+                        "# Option 2: Fast2SMS (India +91)\n"
+                        'FAST2SMS_API_KEY = "..."\n\n'
+                        "# Option 3: Textbelt\n"
+                        'TEXTBELT_API_KEY = "..."',
+                        language="toml",
+                    )
 
             phone_challenge = challenge if (challenge and challenge.channel == "phone") else None
 

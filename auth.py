@@ -189,9 +189,9 @@ def generate_otp_code(length: int = 6) -> str:
 
 
 def _is_demo_mode_allowed(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return True unless OTP_DEMO_MODE is explicitly disabled."""
+    """Return True only when OTP_DEMO_MODE is explicitly enabled for local/demo testing."""
     flag = read_secret_value("OTP_DEMO_MODE", secrets_obj=secrets_obj, env=env, clean=False).lower()
-    return flag not in {"0", "false", "no", "off"}
+    return flag in {"1", "true", "yes", "on"}
 
 
 def _is_demo_forced(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
@@ -356,38 +356,77 @@ def is_oidc_configured(secrets_obj: Mapping | None = None) -> tuple[bool, str | 
     return False, None
 
 
+def _normalize_smtp_password(raw_password: str, smtp_host: str = "") -> str:
+    """Strip quotes and remove group spaces from pasted 16-character Gmail App Passwords."""
+    pwd = str(raw_password or "").strip()
+    while len(pwd) >= 2 and pwd[0] == pwd[-1] and pwd[0] in ('"', "'"):
+        pwd = pwd[1:-1].strip()
+    compact = pwd.replace(" ", "")
+    if len(compact) == 16 and ("gmail" in smtp_host.lower() or pwd.count(" ") == 3):
+        return compact
+    return pwd
+
+
+def _extract_http_error_detail(resp: requests.Response) -> str:
+    """Extract a concise provider error message from an HTTP response."""
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            for key in ("message", "error", "detail", "title"):
+                val = payload.get(key)
+                if isinstance(val, dict):
+                    val = val.get("message") or val.get("error") or str(val)
+                if val:
+                    return str(val).strip()[:220]
+    except Exception:
+        pass
+    return resp.text.strip()[:220] or f"HTTP {resp.status_code}"
+
+
 def get_delivery_capabilities(
     secrets_obj: Mapping | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Return configured delivery backend names for email, sms, and google OIDC."""
+    demo_enabled = _is_demo_forced(secrets_obj=secrets_obj, env=env)
     resend_key = read_secret_value("RESEND_API_KEY", secrets_obj=secrets_obj, env=env)
+    smtp_host = read_secret_value("SMTP_HOST", secrets_obj=secrets_obj, env=env, clean=False) or "smtp.gmail.com"
     smtp_user = read_secret_value("SMTP_USER", secrets_obj=secrets_obj, env=env) or read_secret_value(
         "GMAIL_SENDER_EMAIL", secrets_obj=secrets_obj, env=env
     )
-    smtp_pass = read_secret_value("SMTP_PASSWORD", secrets_obj=secrets_obj, env=env) or read_secret_value(
-        "GMAIL_APP_PASSWORD", secrets_obj=secrets_obj, env=env
+    smtp_pass = _normalize_smtp_password(
+        read_secret_value("SMTP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False)
+        or read_secret_value("GMAIL_APP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False),
+        smtp_host=smtp_host,
     )
-    if resend_key:
+    if demo_enabled:
+        email_backend = "Demo Preview OTP"
+    elif resend_key:
         email_backend = "Resend API"
     elif smtp_user and smtp_pass:
         email_backend = "Gmail / SMTP"
     else:
-        email_backend = "Demo Preview OTP"
+        email_backend = "Not Configured"
 
     tw_sid = read_secret_value("TWILIO_ACCOUNT_SID", secrets_obj=secrets_obj, env=env)
     tw_tok = read_secret_value("TWILIO_AUTH_TOKEN", secrets_obj=secrets_obj, env=env)
     tw_from = read_secret_value("TWILIO_FROM_NUMBER", secrets_obj=secrets_obj, env=env)
+    tw_msid = read_secret_value("TWILIO_MESSAGING_SERVICE_SID", secrets_obj=secrets_obj, env=env)
     fast2sms = read_secret_value("FAST2SMS_API_KEY", secrets_obj=secrets_obj, env=env)
+    textbelt = read_secret_value("TEXTBELT_API_KEY", secrets_obj=secrets_obj, env=env)
     webhook = read_secret_value("SMS_WEBHOOK_URL", secrets_obj=secrets_obj, env=env)
-    if tw_sid and tw_tok and tw_from:
+    if demo_enabled:
+        sms_backend = "Demo Preview OTP"
+    elif tw_sid and tw_tok and (tw_from or tw_msid):
         sms_backend = "Twilio SMS"
     elif fast2sms:
         sms_backend = "Fast2SMS"
+    elif textbelt:
+        sms_backend = "Textbelt SMS"
     elif webhook:
         sms_backend = "SMS Webhook"
     else:
-        sms_backend = "Demo Preview OTP"
+        sms_backend = "Not Configured"
 
     oidc_ok, _ = is_oidc_configured(secrets_obj=secrets_obj)
     return {
@@ -417,10 +456,19 @@ def _send_email_via_resend(to_email: str, code: str, secrets_obj: Mapping | None
                 f"Your one-time verification code for AI Research Agent is: {code}\n\n"
                 "This code expires in 5 minutes. If you did not request this login, please ignore this email."
             ),
+            "html": (
+                "<div style='font-family:sans-serif;max-width:480px;margin:auto'>"
+                "<h2>AI Research Agent Verification Code</h2>"
+                f"<p>Your one-time verification code is:</p>"
+                f"<p style='font-size:28px;font-weight:700;letter-spacing:4px'>{code}</p>"
+                "<p>This code expires in 5 minutes. If you did not request this sign-in, ignore this email.</p>"
+                "</div>"
+            ),
         },
         timeout=10,
     )
-    resp.raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(f"Resend rejected email delivery ({_extract_http_error_detail(resp)}).")
 
 
 def _send_email_via_smtp(to_email: str, code: str, secrets_obj: Mapping | None, env: Mapping[str, str] | None) -> None:
@@ -430,8 +478,10 @@ def _send_email_via_smtp(to_email: str, code: str, secrets_obj: Mapping | None, 
     smtp_user = read_secret_value("SMTP_USER", secrets_obj=secrets_obj, env=env) or read_secret_value(
         "GMAIL_SENDER_EMAIL", secrets_obj=secrets_obj, env=env
     )
-    smtp_pass = read_secret_value("SMTP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False) or read_secret_value(
-        "GMAIL_APP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False
+    smtp_pass = _normalize_smtp_password(
+        read_secret_value("SMTP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False)
+        or read_secret_value("GMAIL_APP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False),
+        smtp_host=smtp_host,
     )
     from_email = read_secret_value("OTP_FROM_EMAIL", secrets_obj=secrets_obj, env=env, clean=False) or smtp_user
 
@@ -443,55 +493,113 @@ def _send_email_via_smtp(to_email: str, code: str, secrets_obj: Mapping | None, 
         f"Your one-time verification code for AI Research Agent is: {code}\n\n"
         "This code expires in 5 minutes. If you did not request this sign-in, ignore this email."
     )
+    msg.add_alternative(
+        "<div style='font-family:sans-serif;max-width:480px;margin:auto'>"
+        "<h2>AI Research Agent Verification Code</h2>"
+        "<p>Your one-time verification code is:</p>"
+        f"<p style='font-size:28px;font-weight:700;letter-spacing:4px'>{code}</p>"
+        "<p>This code expires in 5 minutes. If you did not request this sign-in, ignore this email.</p>"
+        "</div>",
+        subtype="html",
+    )
 
-    if smtp_port == 465:
-        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12) as server:
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-    else:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=12) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
+    try:
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12) as server:
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=12) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+    except smtplib.SMTPAuthenticationError as exc:
+        raise RuntimeError(
+            "SMTP authentication failed. For Gmail, enable 2-Step Verification and use a 16-character App Password "
+            f"in SMTP_PASSWORD ({exc.smtp_code})."
+        ) from exc
+    except smtplib.SMTPException as exc:
+        raise RuntimeError(f"SMTP delivery failed: {exc}") from exc
 
 
 def _send_sms_via_twilio(to_phone: str, code: str, secrets_obj: Mapping | None, env: Mapping[str, str] | None) -> None:
     sid = read_secret_value("TWILIO_ACCOUNT_SID", secrets_obj=secrets_obj, env=env)
     token = read_secret_value("TWILIO_AUTH_TOKEN", secrets_obj=secrets_obj, env=env)
-    from_num = read_secret_value("TWILIO_FROM_NUMBER", secrets_obj=secrets_obj, env=env, clean=False)
+    from_num = read_secret_value("TWILIO_FROM_NUMBER", secrets_obj=secrets_obj, env=env)
+    msid = read_secret_value("TWILIO_MESSAGING_SERVICE_SID", secrets_obj=secrets_obj, env=env)
     url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
-    resp = requests.post(
-        url,
-        auth=(sid, token),
-        data={
-            "To": to_phone,
-            "From": from_num,
-            "Body": f"Your AI Research Agent OTP is {code}. It expires in 5 minutes.",
-        },
-        timeout=10,
-    )
-    resp.raise_for_status()
+    payload = {
+        "To": to_phone,
+        "Body": f"Your AI Research Agent OTP is {code}. It expires in 5 minutes.",
+    }
+    if msid:
+        payload["MessagingServiceSid"] = msid
+    else:
+        payload["From"] = from_num
+    resp = requests.post(url, auth=(sid, token), data=payload, timeout=10)
+    if not resp.ok:
+        raise RuntimeError(f"Twilio rejected SMS delivery ({_extract_http_error_detail(resp)}).")
 
 
 def _send_sms_via_fast2sms(to_phone: str, code: str, secrets_obj: Mapping | None, env: Mapping[str, str] | None) -> None:
     api_key = read_secret_value("FAST2SMS_API_KEY", secrets_obj=secrets_obj, env=env)
+    route = (read_secret_value("FAST2SMS_ROUTE", secrets_obj=secrets_obj, env=env) or "q").lower()
     digits = to_phone.lstrip("+")
-    local_num = digits[2:] if digits.startswith("91") and len(digits) == 12 else digits
-    resp = requests.post(
-        "https://www.fast2sms.com/dev/bulkV2",
-        headers={"authorization": api_key, "Content-Type": "application/json"},
-        json={
+    if not (digits.startswith("91") and len(digits) == 12):
+        raise RuntimeError(
+            "Fast2SMS supports Indian +91 10-digit numbers only. Use Twilio, Textbelt, or SMS_WEBHOOK_URL for international numbers."
+        )
+    local_num = digits[2:]
+    body = (
+        {"route": "otp", "variables_values": code, "numbers": local_num}
+        if route == "otp"
+        else {
             "route": "q",
             "message": f"Your AI Research Agent verification OTP is {code}. Valid for 5 minutes.",
             "language": "english",
             "flash": 0,
             "numbers": local_num,
+        }
+    )
+    resp = requests.post(
+        "https://www.fast2sms.com/dev/bulkV2",
+        headers={"authorization": api_key, "Content-Type": "application/json"},
+        json=body,
+        timeout=10,
+    )
+    try:
+        data = resp.json()
+    except Exception:
+        data = {}
+    if not resp.ok or (isinstance(data, dict) and data.get("return") is False):
+        detail = (
+            str(data.get("message") or "").strip()
+            if isinstance(data, dict) and data.get("message")
+            else _extract_http_error_detail(resp)
+        )
+        raise RuntimeError(f"Fast2SMS rejected SMS delivery ({detail}).")
+
+
+def _send_sms_via_textbelt(to_phone: str, code: str, secrets_obj: Mapping | None, env: Mapping[str, str] | None) -> None:
+    api_key = read_secret_value("TEXTBELT_API_KEY", secrets_obj=secrets_obj, env=env)
+    resp = requests.post(
+        "https://textbelt.com/text",
+        data={
+            "phone": to_phone,
+            "message": f"Your AI Research Agent OTP is {code}. Valid for 5 minutes.",
+            "key": api_key,
         },
         timeout=10,
     )
-    resp.raise_for_status()
+    try:
+        data = resp.json()
+    except Exception:
+        data = {}
+    if not resp.ok or not (isinstance(data, dict) and data.get("success") is True):
+        detail = str(data.get("error") or "") if isinstance(data, dict) else ""
+        raise RuntimeError(f"Textbelt rejected SMS delivery ({detail or _extract_http_error_detail(resp)}).")
 
 
 def _send_sms_via_webhook(to_phone: str, code: str, secrets_obj: Mapping | None, env: Mapping[str, str] | None) -> None:
@@ -510,7 +618,8 @@ def _send_sms_via_webhook(to_phone: str, code: str, secrets_obj: Mapping | None,
         },
         timeout=10,
     )
-    resp.raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(f"SMS webhook failed ({_extract_http_error_detail(resp)}).")
 
 
 def _deliver_email_otp(
@@ -519,16 +628,19 @@ def _deliver_email_otp(
     secrets_obj: Mapping | None = None,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str | None]:
-    """Send an OTP to email via Resend/SMTP, or return preview mode if unconfigured."""
+    """Send an OTP to email via Resend/SMTP, or return preview mode only when explicitly enabled."""
     if _is_demo_forced(secrets_obj=secrets_obj, env=env):
         return "preview", "Preview OTP mode enabled. Use the code shown below to sign in.", code
 
     resend_key = read_secret_value("RESEND_API_KEY", secrets_obj=secrets_obj, env=env)
+    smtp_host = read_secret_value("SMTP_HOST", secrets_obj=secrets_obj, env=env, clean=False) or "smtp.gmail.com"
     smtp_user = read_secret_value("SMTP_USER", secrets_obj=secrets_obj, env=env) or read_secret_value(
         "GMAIL_SENDER_EMAIL", secrets_obj=secrets_obj, env=env
     )
-    smtp_pass = read_secret_value("SMTP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False) or read_secret_value(
-        "GMAIL_APP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False
+    smtp_pass = _normalize_smtp_password(
+        read_secret_value("SMTP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False)
+        or read_secret_value("GMAIL_APP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False),
+        smtp_host=smtp_host,
     )
 
     if resend_key:
@@ -539,17 +651,9 @@ def _deliver_email_otp(
         _send_email_via_smtp(to_email, code, secrets_obj, env)
         return "email", f"Verification code sent to {mask_destination('email', to_email)} via Gmail/SMTP.", None
 
-    if _is_demo_mode_allowed(secrets_obj=secrets_obj, env=env):
-        return (
-            "preview",
-            "Live email delivery is not configured yet (add SMTP_USER & SMTP_PASSWORD or RESEND_API_KEY in Secrets). "
-            "Using Preview OTP mode so you can sign in immediately:",
-            code,
-        )
-
     raise RuntimeError(
-        "Email OTP delivery is not configured. Add SMTP_USER/SMTP_PASSWORD (Gmail App Password) "
-        "or RESEND_API_KEY in Streamlit Secrets or .env."
+        "Live Email/Gmail OTP delivery is not configured. Add SMTP_USER + SMTP_PASSWORD (16-char Gmail App Password) "
+        "or RESEND_API_KEY in Streamlit Secrets / .env."
     )
 
 
@@ -559,17 +663,19 @@ def _deliver_sms_otp(
     secrets_obj: Mapping | None = None,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str | None]:
-    """Send an OTP via Twilio/Fast2SMS/Webhook, or return preview mode if unconfigured."""
+    """Send an OTP via Twilio/Fast2SMS/Textbelt/Webhook, or return preview mode only when explicitly enabled."""
     if _is_demo_forced(secrets_obj=secrets_obj, env=env):
         return "preview", "Preview OTP mode enabled. Use the code shown below to sign in.", code
 
     tw_sid = read_secret_value("TWILIO_ACCOUNT_SID", secrets_obj=secrets_obj, env=env)
     tw_tok = read_secret_value("TWILIO_AUTH_TOKEN", secrets_obj=secrets_obj, env=env)
-    tw_from = read_secret_value("TWILIO_FROM_NUMBER", secrets_obj=secrets_obj, env=env, clean=False)
+    tw_from = read_secret_value("TWILIO_FROM_NUMBER", secrets_obj=secrets_obj, env=env)
+    tw_msid = read_secret_value("TWILIO_MESSAGING_SERVICE_SID", secrets_obj=secrets_obj, env=env)
     fast2sms = read_secret_value("FAST2SMS_API_KEY", secrets_obj=secrets_obj, env=env)
+    textbelt = read_secret_value("TEXTBELT_API_KEY", secrets_obj=secrets_obj, env=env)
     webhook = read_secret_value("SMS_WEBHOOK_URL", secrets_obj=secrets_obj, env=env, clean=False)
 
-    if tw_sid and tw_tok and tw_from:
+    if tw_sid and tw_tok and (tw_from or tw_msid):
         _send_sms_via_twilio(to_phone, code, secrets_obj, env)
         return "sms", f"OTP SMS sent to {mask_destination('phone', to_phone)} via Twilio.", None
 
@@ -577,21 +683,17 @@ def _deliver_sms_otp(
         _send_sms_via_fast2sms(to_phone, code, secrets_obj, env)
         return "sms", f"OTP SMS sent to {mask_destination('phone', to_phone)} via Fast2SMS.", None
 
+    if textbelt:
+        _send_sms_via_textbelt(to_phone, code, secrets_obj, env)
+        return "sms", f"OTP SMS sent to {mask_destination('phone', to_phone)} via Textbelt.", None
+
     if webhook:
         _send_sms_via_webhook(to_phone, code, secrets_obj, env)
         return "sms", f"OTP SMS sent to {mask_destination('phone', to_phone)}.", None
 
-    if _is_demo_mode_allowed(secrets_obj=secrets_obj, env=env):
-        return (
-            "preview",
-            "Live SMS gateway is not configured yet (add Twilio, Fast2SMS, or SMS_WEBHOOK_URL in Secrets). "
-            "Using Preview OTP mode so you can sign in immediately:",
-            code,
-        )
-
     raise RuntimeError(
-        "SMS OTP delivery is not configured. Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER "
-        "(or FAST2SMS_API_KEY / SMS_WEBHOOK_URL) in Streamlit Secrets or .env."
+        "Live SMS OTP delivery is not configured. Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER "
+        "(or FAST2SMS_API_KEY / TEXTBELT_API_KEY / SMS_WEBHOOK_URL) in Streamlit Secrets / .env."
     )
 
 

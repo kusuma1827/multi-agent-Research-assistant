@@ -64,7 +64,14 @@ def test_email_and_phone_validation_and_masking():
 
 
 def test_otp_issue_verify_cooldown_attempts_and_expiry():
-    challenge = auth.issue_otp("email", "user@gmail.com", now=1000.0, env={})
+    # Preview OTP is blocked unless OTP_DEMO_MODE="true" is explicitly configured
+    with pytest.raises(RuntimeError, match="not configured"):
+        auth.issue_otp("email", "user@gmail.com", now=1000.0, env={})
+    with pytest.raises(RuntimeError, match="not configured"):
+        auth.issue_otp("phone", "+919876543210", now=1000.0, env={})
+
+    demo_env = {"OTP_DEMO_MODE": "true"}
+    challenge = auth.issue_otp("email", "user@gmail.com", now=1000.0, env=demo_env)
     assert challenge.delivery_mode == "preview"
     assert challenge.preview_code is not None and len(challenge.preview_code) == 6
     assert challenge.preview_code not in challenge.code_hash
@@ -75,7 +82,7 @@ def test_otp_issue_verify_cooldown_attempts_and_expiry():
             "user@gmail.com",
             existing_challenge=challenge,
             now=1005.0,
-            env={},
+            env=demo_env,
         )
 
     wrong = "000000" if challenge.preview_code != "000000" else "111111"
@@ -90,11 +97,13 @@ def test_otp_issue_verify_cooldown_attempts_and_expiry():
 
 
 def test_otp_live_delivery_backends_hide_preview_code():
+    assert auth._normalize_smtp_password("abcd efgh ijkl mnop", "smtp.gmail.com") == "abcdefghijklmnop"
+
     with patch("auth._send_email_via_smtp") as mock_smtp:
         ch = auth.issue_otp(
             "email",
             "user@gmail.com",
-            env={"SMTP_USER": "sender@gmail.com", "SMTP_PASSWORD": "app-password"},
+            env={"SMTP_USER": "sender@gmail.com", "SMTP_PASSWORD": "abcd efgh ijkl mnop"},
         )
     assert mock_smtp.called
     assert ch.delivery_mode == "email"
@@ -107,15 +116,33 @@ def test_otp_live_delivery_backends_hide_preview_code():
             env={
                 "TWILIO_ACCOUNT_SID": "AC123",
                 "TWILIO_AUTH_TOKEN": "tok123",
-                "TWILIO_FROM_NUMBER": "+15005550006",
+                "TWILIO_MESSAGING_SERVICE_SID": "MG123",
             },
         )
     assert mock_twilio.called
     assert sms_ch.delivery_mode == "sms"
     assert sms_ch.preview_code is None
 
-    with pytest.raises(RuntimeError, match="not configured"):
-        auth.issue_otp("email", "user@gmail.com", env={"OTP_DEMO_MODE": "false"})
+    # Fast2SMS rejects JSON return=false even on HTTP 200 and non-+91 numbers
+    bad_fast2sms = MagicMock(ok=True, status_code=200)
+    bad_fast2sms.json.return_value = {"return": False, "message": "Invalid authentication key"}
+    with patch("auth.requests.post", return_value=bad_fast2sms):
+        with pytest.raises(RuntimeError, match="Invalid authentication key"):
+            auth.issue_otp("phone", "+919876543210", env={"FAST2SMS_API_KEY": "bad-f2s"})
+
+    with pytest.raises(RuntimeError, match="Indian \\+91"):
+        auth.issue_otp("phone", "+14155550199", env={"FAST2SMS_API_KEY": "f2s-key"})
+
+    # Textbelt single-key SMS gateway sends when configured
+    ok_tb = MagicMock(ok=True, status_code=200)
+    ok_tb.json.return_value = {"success": True, "textId": "12345"}
+    with patch("auth.requests.post", return_value=ok_tb) as mock_tb:
+        tb_ch = auth.issue_otp("phone", "+14155550199", env={"TEXTBELT_API_KEY": "tb-key"})
+    assert mock_tb.called
+    assert tb_ch.delivery_mode == "sms" and tb_ch.preview_code is None
+
+    caps = auth.get_delivery_capabilities(env={})
+    assert caps["email"] == "Not Configured" and caps["sms"] == "Not Configured"
 
 
 def test_oidc_detection_helper():
@@ -834,6 +861,15 @@ def test_mandatory_login_gate_and_password_auth_flow(monkeypatch, tmp_path):
         assert not direct.exception
         assert len(direct.chat_input) == 0
         assert any("Please sign in" in w.value for w in direct.warning)
+
+    # Without live SMS/email keys or OTP_DEMO_MODE="true", OTP tabs never expose on-screen preview codes
+    at.segmented_control(key="login_method_selector").set_value("Mobile Number OTP").run()
+    assert any("SMS delivery not configured" in w.value or "Live SMS delivery is not configured" in w.value for w in at.warning)
+    at.text_input(key="login_phone_number").set_value("9876543210")
+    at.form_submit_button[0].click().run()
+    assert any("not configured" in e.value.lower() for e in at.error)
+    assert "otp_challenge" not in at.session_state
+    at.segmented_control(key="login_method_selector").set_value("Email & Password").run()
 
     # 2. Create account validation (password mismatch)
     at.segmented_control(key="login_password_mode").set_value("Create account").run()
