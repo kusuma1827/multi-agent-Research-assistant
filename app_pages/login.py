@@ -164,9 +164,14 @@ with center_col:
             st.badge(
                 f"Delivery: {capabilities['email']}",
                 icon=":material/mail:",
-                color="green" if email_ready else ("orange" if capabilities["email"] == "Demo Preview OTP" else "red"),
+                color="green" if email_ready else ("blue" if capabilities["email"] == "Demo Preview OTP" else "red"),
             )
-            if capabilities["email"] == "Not Configured":
+            if capabilities["email"] == "Demo Preview OTP":
+                st.caption(
+                    "Demo preview mode: the 6-digit verification code appears right below when you click Send OTP. "
+                    "Add `SMTP_USER` + `SMTP_PASSWORD` or `RESEND_API_KEY` in Secrets / `.env` to send real emails."
+                )
+            elif capabilities["email"] == "Not Configured":
                 st.warning(
                     "Live email delivery is not configured yet. Add Gmail SMTP (`SMTP_USER` + 16-char Google App Password `SMTP_PASSWORD`) "
                     "or `RESEND_API_KEY` in Streamlit Secrets / `.env` so OTPs arrive in Gmail inboxes.",
@@ -305,9 +310,14 @@ with center_col:
             st.badge(
                 f"SMS delivery: {capabilities['sms']}",
                 icon=":material/sms:",
-                color="green" if sms_ready else ("orange" if capabilities["sms"] == "Demo Preview OTP" else "red"),
+                color="green" if sms_ready else ("blue" if capabilities["sms"] == "Demo Preview OTP" else "red"),
             )
-            if capabilities["sms"] == "Not Configured":
+            if capabilities["sms"] == "Demo Preview OTP":
+                st.caption(
+                    "Demo preview mode: the 6-digit verification code appears right below when you click Send OTP. "
+                    "Add Twilio, Fast2SMS, Textbelt, or SMS_WEBHOOK_URL in Secrets / `.env` for live SMS."
+                )
+            elif capabilities["sms"] == "Not Configured":
                 st.warning(
                     "Live SMS delivery is not configured yet. Add Twilio (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`), "
                     "`FAST2SMS_API_KEY`, `TEXTBELT_API_KEY`, or `SMS_WEBHOOK_URL` in Streamlit Secrets / `.env` so OTP SMS reaches mobile numbers.",

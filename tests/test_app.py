@@ -64,13 +64,14 @@ def test_email_and_phone_validation_and_masking():
 
 
 def test_otp_issue_verify_cooldown_attempts_and_expiry():
-    # Preview OTP is blocked unless OTP_DEMO_MODE="true" is explicitly configured
+    # Preview OTP works by default when no live provider is configured, and is blocked when OTP_DEMO_MODE="false"
+    strict_env = {"OTP_DEMO_MODE": "false"}
     with pytest.raises(RuntimeError, match="not configured"):
-        auth.issue_otp("email", "user@gmail.com", now=1000.0, env={})
+        auth.issue_otp("email", "user@gmail.com", now=1000.0, env=strict_env)
     with pytest.raises(RuntimeError, match="not configured"):
-        auth.issue_otp("phone", "+919876543210", now=1000.0, env={})
+        auth.issue_otp("phone", "+919876543210", now=1000.0, env=strict_env)
 
-    demo_env = {"OTP_DEMO_MODE": "true"}
+    demo_env = {}
     challenge = auth.issue_otp("email", "user@gmail.com", now=1000.0, env=demo_env)
     assert challenge.delivery_mode == "preview"
     assert challenge.preview_code is not None and len(challenge.preview_code) == 6
@@ -142,7 +143,9 @@ def test_otp_live_delivery_backends_hide_preview_code():
     assert tb_ch.delivery_mode == "sms" and tb_ch.preview_code is None
 
     caps = auth.get_delivery_capabilities(env={})
-    assert caps["email"] == "Not Configured" and caps["sms"] == "Not Configured"
+    assert caps["email"] == "Demo Preview OTP" and caps["sms"] == "Demo Preview OTP"
+    strict_caps = auth.get_delivery_capabilities(env={"OTP_DEMO_MODE": "false"})
+    assert strict_caps["email"] == "Not Configured" and strict_caps["sms"] == "Not Configured"
 
 
 def test_oidc_detection_helper():
@@ -838,10 +841,11 @@ def test_history_delete_last_report_sidebar_new_chat_and_oidc_guest_upgrade(monk
 def test_mandatory_login_gate_and_password_auth_flow(monkeypatch, tmp_path):
     db_file = tmp_path / "mandatory_auth.db"
     monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", db_file)
-    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
-    monkeypatch.delenv("ALLOW_GUEST_LOGIN", raising=False)
+    monkeypatch.setenv("REQUIRE_LOGIN", "true")
+    monkeypatch.setenv("ALLOW_GUEST_LOGIN", "false")
+    monkeypatch.setenv("OTP_DEMO_MODE", "false")
 
-    # 1. Default behavior: unauthenticated visitors see ONLY Login and cannot access workspace or guest mode
+    # 1. Strict mode: unauthenticated visitors see ONLY Login and cannot access workspace or guest mode
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     assert not at.exception
     assert any("Sign in to your workspace" in s.value for s in at.subheader)
@@ -917,6 +921,43 @@ def test_mandatory_login_gate_and_password_auth_flow(monkeypatch, tmp_path):
     assert not at.exception
     assert at.session_state["auth_user"].identifier == "kusuma@example.com"
     assert at.chat_input(key="chat_prompt_input")
+
+
+def test_default_first_demo_mode_opens_workspace_and_demo_otp(monkeypatch, tmp_path):
+    db_file = tmp_path / "first_demo.db"
+    monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", db_file)
+    for var in (
+        "REQUIRE_LOGIN",
+        "ALLOW_GUEST_LOGIN",
+        "OTP_DEMO_MODE",
+        "TWILIO_ACCOUNT_SID",
+        "FAST2SMS_API_KEY",
+        "TEXTBELT_API_KEY",
+        "SMS_WEBHOOK_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
+    assert not at.exception
+    assert at.session_state["auth_user"].method == "guest"
+    assert at.chat_input(key="chat_prompt_input")
+
+    # Optional Sign in page supports Mobile Number OTP via Demo Preview OTP out of the box
+    at.switch_page("app_pages/login.py").run()
+    assert not at.exception
+    at.segmented_control(key="login_method_selector").set_value("Mobile Number OTP").run()
+    assert not at.warning
+    at.text_input(key="login_phone_number").set_value("9876543210")
+    at.form_submit_button[0].click().run()
+    assert not at.exception
+    assert not at.error
+    sms_code = at.code[0].value.strip()
+    assert len(sms_code) == 6
+    at.text_input(key="login_phone_otp_code").set_value(sms_code)
+    at.form_submit_button[0].click().run()
+    assert not at.exception
+    assert at.session_state["auth_user"].identifier == "+919876543210"
+    assert at.session_state["auth_user"].method == "phone_otp"
 
 
 

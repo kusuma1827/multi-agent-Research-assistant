@@ -77,8 +77,8 @@ with st.expander("How to configure live Gmail OTP, SMS OTP, Google Sign-In, and 
         'GEMINI_API_KEY = "AIza..."\n'
         'TAVILY_API_KEY = "tvly-..."\n\n'
         "# --- Public Website Controls & Persistent Postgres ---\n"
-        'REQUIRE_LOGIN = "true"\n'
-        'ALLOW_GUEST_LOGIN = "false"\n'
+        'REQUIRE_LOGIN = "false"\n'
+        'ALLOW_GUEST_LOGIN = "true"\n'
         'PUBLIC_RATE_LIMIT_PER_HOUR = "20"\n'
         'DATABASE_URL = "postgresql://user:pass@host:5432/dbname"\n\n'
         "# --- Gmail SMTP OTP ---\n"

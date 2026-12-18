@@ -189,9 +189,11 @@ def generate_otp_code(length: int = 6) -> str:
 
 
 def _is_demo_mode_allowed(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return True only when OTP_DEMO_MODE is explicitly enabled for local/demo testing."""
+    """Return True unless OTP_DEMO_MODE is explicitly disabled for strict production."""
     flag = read_secret_value("OTP_DEMO_MODE", secrets_obj=secrets_obj, env=env, clean=False).lower()
-    return flag in {"1", "true", "yes", "on"}
+    if not flag:
+        return True
+    return flag not in {"0", "false", "no", "off"}
 
 
 def _is_demo_forced(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
@@ -201,17 +203,17 @@ def _is_demo_forced(secrets_obj: Mapping | None = None, env: Mapping[str, str] |
 
 
 def is_guest_login_allowed(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return True only when ALLOW_GUEST_LOGIN explicitly enables guest preview access."""
+    """Return True by default unless ALLOW_GUEST_LOGIN explicitly disables guest access."""
     flag = read_secret_value("ALLOW_GUEST_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
-    return flag in {"1", "true", "yes", "on"}
-
-
-def is_login_required(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return True by default unless REQUIRE_LOGIN explicitly disables the sign-in gate."""
-    flag = read_secret_value("REQUIRE_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
     if not flag:
         return True
     return flag not in {"0", "false", "no", "off"}
+
+
+def is_login_required(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
+    """Return False by default (open-first demo) unless REQUIRE_LOGIN enables a login gate."""
+    flag = read_secret_value("REQUIRE_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
+    return flag in {"1", "true", "yes", "on"}
 
 
 def validate_password(password: str | None) -> tuple[bool, str]:
@@ -388,7 +390,8 @@ def get_delivery_capabilities(
     env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Return configured delivery backend names for email, sms, and google OIDC."""
-    demo_enabled = _is_demo_forced(secrets_obj=secrets_obj, env=env)
+    demo_forced = _is_demo_forced(secrets_obj=secrets_obj, env=env)
+    demo_allowed = _is_demo_mode_allowed(secrets_obj=secrets_obj, env=env)
     resend_key = read_secret_value("RESEND_API_KEY", secrets_obj=secrets_obj, env=env)
     smtp_host = read_secret_value("SMTP_HOST", secrets_obj=secrets_obj, env=env, clean=False) or "smtp.gmail.com"
     smtp_user = read_secret_value("SMTP_USER", secrets_obj=secrets_obj, env=env) or read_secret_value(
@@ -399,12 +402,14 @@ def get_delivery_capabilities(
         or read_secret_value("GMAIL_APP_PASSWORD", secrets_obj=secrets_obj, env=env, clean=False),
         smtp_host=smtp_host,
     )
-    if demo_enabled:
+    if demo_forced:
         email_backend = "Demo Preview OTP"
     elif resend_key:
         email_backend = "Resend API"
     elif smtp_user and smtp_pass:
         email_backend = "Gmail / SMTP"
+    elif demo_allowed:
+        email_backend = "Demo Preview OTP"
     else:
         email_backend = "Not Configured"
 
@@ -415,7 +420,7 @@ def get_delivery_capabilities(
     fast2sms = read_secret_value("FAST2SMS_API_KEY", secrets_obj=secrets_obj, env=env)
     textbelt = read_secret_value("TEXTBELT_API_KEY", secrets_obj=secrets_obj, env=env)
     webhook = read_secret_value("SMS_WEBHOOK_URL", secrets_obj=secrets_obj, env=env)
-    if demo_enabled:
+    if demo_forced:
         sms_backend = "Demo Preview OTP"
     elif tw_sid and tw_tok and (tw_from or tw_msid):
         sms_backend = "Twilio SMS"
@@ -425,6 +430,8 @@ def get_delivery_capabilities(
         sms_backend = "Textbelt SMS"
     elif webhook:
         sms_backend = "SMS Webhook"
+    elif demo_allowed:
+        sms_backend = "Demo Preview OTP"
     else:
         sms_backend = "Not Configured"
 
@@ -651,6 +658,13 @@ def _deliver_email_otp(
         _send_email_via_smtp(to_email, code, secrets_obj, env)
         return "email", f"Verification code sent to {mask_destination('email', to_email)} via Gmail/SMTP.", None
 
+    if _is_demo_mode_allowed(secrets_obj=secrets_obj, env=env):
+        return (
+            "preview",
+            "Demo preview OTP mode (no live email gateway configured). Use the code shown below to sign in.",
+            code,
+        )
+
     raise RuntimeError(
         "Live Email/Gmail OTP delivery is not configured. Add SMTP_USER + SMTP_PASSWORD (16-char Gmail App Password) "
         "or RESEND_API_KEY in Streamlit Secrets / .env."
@@ -690,6 +704,13 @@ def _deliver_sms_otp(
     if webhook:
         _send_sms_via_webhook(to_phone, code, secrets_obj, env)
         return "sms", f"OTP SMS sent to {mask_destination('phone', to_phone)}.", None
+
+    if _is_demo_mode_allowed(secrets_obj=secrets_obj, env=env):
+        return (
+            "preview",
+            "Demo preview OTP mode (no live SMS gateway configured). Use the code shown below to sign in.",
+            code,
+        )
 
     raise RuntimeError(
         "Live SMS OTP delivery is not configured. Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER "
