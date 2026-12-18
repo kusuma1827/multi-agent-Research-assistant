@@ -841,11 +841,11 @@ def test_history_delete_last_report_sidebar_new_chat_and_oidc_guest_upgrade(monk
 def test_mandatory_login_gate_and_password_auth_flow(monkeypatch, tmp_path):
     db_file = tmp_path / "mandatory_auth.db"
     monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", db_file)
-    monkeypatch.setenv("REQUIRE_LOGIN", "true")
-    monkeypatch.setenv("ALLOW_GUEST_LOGIN", "false")
+    monkeypatch.delenv("REQUIRE_LOGIN", raising=False)
+    monkeypatch.delenv("ALLOW_GUEST_LOGIN", raising=False)
     monkeypatch.setenv("OTP_DEMO_MODE", "false")
 
-    # 1. Strict mode: unauthenticated visitors see ONLY Login and cannot access workspace or guest mode
+    # 1. Default behavior: unauthenticated visitors see ONLY Login and cannot access workspace or guest mode
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     assert not at.exception
     assert any("Sign in to your workspace" in s.value for s in at.subheader)
@@ -866,7 +866,7 @@ def test_mandatory_login_gate_and_password_auth_flow(monkeypatch, tmp_path):
         assert len(direct.chat_input) == 0
         assert any("Please sign in" in w.value for w in direct.warning)
 
-    # Without live SMS/email keys or OTP_DEMO_MODE="true", OTP tabs never expose on-screen preview codes
+    # When OTP_DEMO_MODE="false" and no live SMS/email keys exist, OTP tabs refuse preview fallback
     at.segmented_control(key="login_method_selector").set_value("Mobile Number OTP").run()
     assert any("SMS delivery not configured" in w.value or "Live SMS delivery is not configured" in w.value for w in at.warning)
     at.text_input(key="login_phone_number").set_value("9876543210")
@@ -923,8 +923,8 @@ def test_mandatory_login_gate_and_password_auth_flow(monkeypatch, tmp_path):
     assert at.chat_input(key="chat_prompt_input")
 
 
-def test_default_first_demo_mode_opens_workspace_and_demo_otp(monkeypatch, tmp_path):
-    db_file = tmp_path / "first_demo.db"
+def test_default_login_first_and_demo_otp_then_workspace(monkeypatch, tmp_path):
+    db_file = tmp_path / "login_first_demo_otp.db"
     monkeypatch.setattr(memory_store, "DEFAULT_DB_PATH", db_file)
     for var in (
         "REQUIRE_LOGIN",
@@ -937,14 +937,14 @@ def test_default_first_demo_mode_opens_workspace_and_demo_otp(monkeypatch, tmp_p
     ):
         monkeypatch.delenv(var, raising=False)
 
+    # 1. Visitors must sign in first; workspace topic search is locked before login
     at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=10).run()
     assert not at.exception
-    assert at.session_state["auth_user"].method == "guest"
-    assert at.chat_input(key="chat_prompt_input")
+    assert "auth_user" not in at.session_state
+    assert any("Sign in to your workspace" in s.value for s in at.subheader)
+    assert len(at.chat_input) == 0
 
-    # Optional Sign in page supports Mobile Number OTP via Demo Preview OTP out of the box
-    at.switch_page("app_pages/login.py").run()
-    assert not at.exception
+    # 2. Mobile Number OTP works out of the box via Demo Preview OTP (no "Not Configured" block)
     at.segmented_control(key="login_method_selector").set_value("Mobile Number OTP").run()
     assert not at.warning
     at.text_input(key="login_phone_number").set_value("9876543210")
@@ -958,6 +958,11 @@ def test_default_first_demo_mode_opens_workspace_and_demo_otp(monkeypatch, tmp_p
     assert not at.exception
     assert at.session_state["auth_user"].identifier == "+919876543210"
     assert at.session_state["auth_user"].method == "phone_otp"
+
+    # 3. After logging in, user reaches the workspace and can search for a topic
+    assert at.chat_input(key="chat_prompt_input")
+    at.segmented_control(key="workspace_mode").set_value("Report studio").run()
+    assert at.text_input(key="research_topic")
 
 
 

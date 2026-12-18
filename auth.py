@@ -203,17 +203,17 @@ def _is_demo_forced(secrets_obj: Mapping | None = None, env: Mapping[str, str] |
 
 
 def is_guest_login_allowed(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return True by default unless ALLOW_GUEST_LOGIN explicitly disables guest access."""
+    """Return True only when ALLOW_GUEST_LOGIN explicitly enables guest preview access."""
     flag = read_secret_value("ALLOW_GUEST_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
-    if not flag:
-        return True
-    return flag not in {"0", "false", "no", "off"}
+    return flag in {"1", "true", "yes", "on"}
 
 
 def is_login_required(secrets_obj: Mapping | None = None, env: Mapping[str, str] | None = None) -> bool:
-    """Return False by default (open-first demo) unless REQUIRE_LOGIN enables a login gate."""
+    """Return True by default unless REQUIRE_LOGIN explicitly disables the sign-in gate."""
     flag = read_secret_value("REQUIRE_LOGIN", secrets_obj=secrets_obj, env=env, clean=False).lower()
-    return flag in {"1", "true", "yes", "on"}
+    if not flag:
+        return True
+    return flag not in {"0", "false", "no", "off"}
 
 
 def validate_password(password: str | None) -> tuple[bool, str]:

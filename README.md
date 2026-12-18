@@ -18,10 +18,10 @@ https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
    - **Writer, Critic & Conditional Refiner Loop** synthesizes inline-cited Markdown (`[1]`, `[2]`), evaluates a 4-criterion rubric, and refines drafts scoring below `7.5/10`.
 3. **All-LLM Resilience & Zero-Key Fallback**:
    - Automatically retries across candidate models, fails over across `Groq`, `Google Gemini`, and `Mistral AI`, and falls back to TF-IDF extractive NLP synthesis + DuckDuckGo/Wikipedia/arXiv when no paid API keys are active.
-4. **Open-First Demo Access & Multi-User Isolation (`auth.py`, `memory_store.py`)**:
-   - **Open Chat First by Default**: Visitors enter the Research Chat workspace immediately as an isolated `guest:<id>` session (`REQUIRE_LOGIN="false"`, `ALLOW_GUEST_LOGIN="true"`), with optional **Sign in** via **Email & Password**, **Gmail/Email OTP** (Resend / Gmail SMTP / Demo Preview OTP), **Mobile Number OTP** (Twilio / Fast2SMS / Textbelt / Webhook / Demo Preview OTP), or **Google Sign-In** (`st.login()`).
+4. **Mandatory Login Gate & Multi-User Isolation (`auth.py`, `memory_store.py`)**:
+   - **Sign-In Required First**: Visitors must authenticate via **Email & Password** (`Sign in` / `Create account`), **Gmail/Email OTP** (Resend / Gmail SMTP / Demo Preview OTP), **Mobile Number OTP** (Twilio / Fast2SMS / Textbelt / Webhook / Demo Preview OTP), or **Google Sign-In** (`st.login()`) before accessing the workspace and searching topics (`REQUIRE_LOGIN="true"`, `ALLOW_GUEST_LOGIN="false"`).
    - **SQLite locally + PostgreSQL in production**: Automatically uses PostgreSQL when `DATABASE_URL` is configured (Render, Neon, Supabase) or falls back to SQLite (`data/research_memory.db`) for user accounts, saved reports, search history, and chat threads.
-   - **Optional Strict Login Gate**: Set `REQUIRE_LOGIN="true"`, `ALLOW_GUEST_LOGIN="false"`, and `OTP_DEMO_MODE="false"` in `.env` or Streamlit Secrets to enforce mandatory authenticated access.
+   - **Optional Open Guest Mode**: Set `REQUIRE_LOGIN="false"` and `ALLOW_GUEST_LOGIN="true"` only if you want anonymous `guest:<id>` preview access with `PUBLIC_RATE_LIMIT_PER_HOUR`. Set `OTP_DEMO_MODE="false"` to disable Demo Preview OTP fallback.
 
 ---
 
@@ -36,8 +36,8 @@ https://multi-agent-research-assistant-cqgjqntslezhdlvrmnxabt.streamlit.app/
    GROQ_API_KEY = "gsk_..."
    GEMINI_API_KEY = "AIza..."
    TAVILY_API_KEY = "tvly-..."
-   REQUIRE_LOGIN = "false"
-   ALLOW_GUEST_LOGIN = "true"
+   REQUIRE_LOGIN = "true"
+   ALLOW_GUEST_LOGIN = "false"
    PUBLIC_RATE_LIMIT_PER_HOUR = "20"
    # Optional persistent PostgreSQL (Neon / Supabase) so history survives restarts:
    # DATABASE_URL = "postgresql://..."
